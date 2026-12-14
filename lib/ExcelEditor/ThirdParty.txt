@@ -1,0 +1,12 @@
+ClosedXML 0.105.0 — Jan Havlíček, Francois Botha, Aleksei Pankratev, Manuel de Leon, Amir Ghezelbash — MIT https://licenses.nuget.org/MIT https://github.com/ClosedXML/ClosedXML
+ClosedXML.Parser 2.0.0 — Jan Havlíček — MIT https://licenses.nuget.org/MIT https://github.com/ClosedXML/ClosedXML.Parser
+DocumentFormat.OpenXml 3.1.1 — Microsoft — MIT https://licenses.nuget.org/MIT https://github.com/dotnet/Open-XML-SDK
+DocumentFormat.OpenXml.Framework 3.1.1 — Microsoft — MIT https://licenses.nuget.org/MIT https://github.com/dotnet/Open-XML-SDK
+ExcelNumberFormat 1.1.0 — ExcelNumberFormat developers — MIT https://licenses.nuget.org/MIT https://github.com/andersnm/ExcelNumberFormat
+Microsoft.Bcl.HashCode 1.1.1 — Microsoft — MIT https://licenses.nuget.org/MIT https://github.com/dotnet/corefx
+RBush.Signed 4.0.0 — viceroypenguin — MIT https://licenses.nuget.org/MIT 
+SixLabors.Fonts 1.0.0 — Six Labors and contributors — Apache-2.0 https://licenses.nuget.org/Apache-2.0 https://github.com/SixLabors/Fonts
+System.Buffers 4.5.1 — Microsoft —  https://github.com/dotnet/corefx/blob/master/LICENSE.TXT https://dot.net/
+System.Memory 4.5.5 — Microsoft —  https://github.com/dotnet/corefx/blob/master/LICENSE.TXT https://dot.net/
+System.Numerics.Vectors 4.5.0 — Microsoft —  https://github.com/dotnet/corefx/blob/master/LICENSE.TXT https://dot.net/
+System.Runtime.CompilerServices.Unsafe 4.7.0 — Microsoft — MIT https://licenses.nuget.org/MIT https://github.com/dotnet/corefx
