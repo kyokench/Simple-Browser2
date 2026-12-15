@@ -9,7 +9,65 @@ using System.Windows.Forms;
 
 sealed partial class Browser
 {
-    async void FillSavedCredential(BrowserTab tab)
+    ContextMenuStrip credentialChoice;
+
+    void CloseCredentialChoice()
+    {
+        if (credentialChoice != null) credentialChoice.Close();
+    }
+
+    void ShowCredentialChoice(BrowserTab tab, string message)
+    {
+        string[] parts = message.Split(':');
+        int x, y;
+        if (parts.Length != 6 || tab.CredentialToken == null || parts[2] != tab.CredentialToken ||
+            (parts[3] != "id" && parts[3] != "password") ||
+            !int.TryParse(parts[4], out x) || !int.TryParse(parts[5], out y) ||
+            !tab.View.ClientRectangle.Contains(x,y) || GetForegroundWindow() != Handle) return;
+        CloseCredentialChoice();
+        int version = tab.CredentialVersion;
+        string source = tab.View.CoreWebView2.Source;
+        var menu = new ContextMenuStrip();
+        credentialChoice = menu;
+        string label = parts[3] == "id" ? "保存済みのIDを入力" : "保存済みのパスワードを入力";
+        menu.Items.Add(label + "  ·  " + new Uri(source).Host, null, delegate {
+            if (activeTab == tab && version == tab.CredentialVersion && !tab.View.IsDisposed &&
+                source == tab.View.CoreWebView2.Source) FillSavedCredential(tab, parts[3]);
+        });
+        menu.Closed += delegate {
+            if (credentialChoice == menu) credentialChoice = null;
+            if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)menu.Dispose);
+            else menu.Dispose();
+        };
+        menu.Show(tab.View, new Point(x,y));
+    }
+
+    const string CredentialChoices = @"
+        ((origin, token) => {
+            if (window !== top || location.origin !== origin) return;
+            if (window.__simpleBrowserChoice) window.removeEventListener('click', window.__simpleBrowserChoice, true);
+            const offer = event => {
+                const field = document.activeElement;
+                if (!event.isTrusted || !(field instanceof HTMLInputElement) || field !== event.target ||
+                    field.disabled || field.readOnly || field.value ||
+                    /new-password|one-time-code|cc-/.test(field.autocomplete) ||
+                    (field.form && new URL(field.form.action, location.href).origin !== origin)) return;
+                const password = field.type === 'password';
+                const hint = [field.autocomplete, field.name, field.id, field.placeholder].join(' ');
+                if (!password && (!['email','tel','text'].includes(field.type) ||
+                    !(field.type === 'email' || /user|login|account|mail|電話|ユーザー|ログイン|ＩＤ|\bid\b/i.test(hint) ||
+                      (field.form && field.form.querySelector('input[type=password]'))))) return;
+                const rect = field.getBoundingClientRect();
+                const x = Math.round(Math.max(0, rect.left)*devicePixelRatio);
+                const y = Math.round(Math.min(innerHeight-2,rect.bottom+2)*devicePixelRatio);
+                window.chrome.webview.postMessage('simplebrowser:credential:' + token + ':' +
+                    (password ? 'password' : 'id') + ':' + x + ':' + y);
+            };
+            window.__simpleBrowserChoice = offer;
+            window.addEventListener('click',offer,true);
+        })";
+
+    async void FillSavedCredential(BrowserTab tab, string manual = null)
     {
         try
         {
@@ -20,8 +78,28 @@ sealed partial class Browser
             string origin = page.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
             var entry = BrowserData.Load().Credentials.FirstOrDefault(item => item.Origin == origin);
             if (entry == null) return;
-            var values = UnprotectCredential(origin, entry.EncryptedValue);
-            await core.ExecuteScriptAsync(CredentialFillScript(origin, values.Item1, values.Item2));
+            int version = tab.CredentialVersion;
+            if (manual == null)
+            {
+                tab.CredentialToken = Guid.NewGuid().ToString("N");
+                await core.ExecuteScriptAsync(CredentialChoices + "(" + JavaScriptText(origin) + "," +
+                    JavaScriptText(tab.CredentialToken) + ");");
+            }
+            foreach (int delay in new[] { 0, 500, 1500, 3000 })
+            {
+                if (delay > 0) await System.Threading.Tasks.Task.Delay(delay);
+                if (tab.View.IsDisposed || version != tab.CredentialVersion) return;
+                var values = UnprotectCredential(origin, entry.EncryptedValue);
+                string result = await core.ExecuteScriptAsync(CredentialFillScript(origin, values.Item1,
+                    manual == "id" ? "" : values.Item2, manual));
+                if (manual != null)
+                {
+                    if (result != "true" && !tab.View.IsDisposed && version == tab.CredentialVersion)
+                        SetTabStatus(tab, "入力欄を確認できませんでした。空の入力欄をもう一度クリックしてください。");
+                    break;
+                }
+                if (result != "false") break;
+            }
         }
         catch (CryptographicException) { }
         catch (FormatException) { }
@@ -36,16 +114,28 @@ sealed partial class Browser
         return "\"" + string.Concat(text.Select(character => "\\u" + ((int)character).ToString("x4"))) + "\"";
     }
 
-    static string CredentialFillScript(string origin, string id, string password)
+    static string CredentialFillScript(string origin, string id, string password, string manual)
     {
-        return @"((origin, id, secret) => {
+        return @"((origin, id, secret, manual) => {
             if (window !== window.top || location.origin !== origin) return;
             const visible = field => !field.disabled && !field.readOnly &&
                 field.getClientRects().length > 0 && getComputedStyle(field).visibility === 'visible';
+            const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            if (manual) {
+                const field = document.activeElement;
+                if (!(field instanceof HTMLInputElement) || !visible(field) || field.value ||
+                    /new-password|one-time-code|cc-/.test(field.autocomplete) ||
+                    (field.form && new URL(field.form.action,location.href).origin !== origin)) return;
+                if (manual === 'password' ? field.type !== 'password' : !['email','tel','text'].includes(field.type)) return;
+                setValue.call(field,manual === 'password' ? secret : id);
+                field.dispatchEvent(new Event('input',{bubbles:true}));
+                field.dispatchEvent(new Event('change',{bubbles:true}));
+                return true;
+            }
             const passwords = [...document.querySelectorAll('input[type=password]')].filter(visible);
-            if (passwords.length !== 1) return;
+            if (passwords.length !== 1) return false;
             const password = passwords[0];
-            if (!password.form || password.value || password.autocomplete === 'new-password') return;
+            if (!password.form || password.value || /new-password|one-time-code|cc-/.test(password.autocomplete)) return;
             const form = password.form;
             if (new URL(form.action, location.href).origin !== origin) return;
             const fields = [...form.elements].filter(field => field instanceof HTMLInputElement && visible(field));
@@ -53,15 +143,17 @@ sealed partial class Browser
             const username = candidates.length === 1 ? candidates[0] :
                 candidates.length === 0 ? fields.slice(0, fields.indexOf(password)).reverse().find(field =>
                     field.type === 'email' || field.type === 'text' || field.type === 'tel') : null;
-            if (!username || (username.value && username.value !== id)) return;
-            const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            if (!username) return false;
+            if ((username.value && username.value !== id) || /one-time-code|cc-/.test(username.autocomplete)) return;
             if (!username.value) setValue.call(username, id);
             setValue.call(password, secret);
             for (const field of [username, password]) {
                 field.dispatchEvent(new Event('input', { bubbles: true }));
                 field.dispatchEvent(new Event('change', { bubbles: true }));
             }
-        })(" + JavaScriptText(origin) + "," + JavaScriptText(id) + "," + JavaScriptText(password) + ");";
+            return true;
+        })(" + JavaScriptText(origin) + "," + JavaScriptText(id) + "," + JavaScriptText(password) + "," +
+            JavaScriptText(manual ?? "") + ");";
     }
 
     void ShowCredentials()
@@ -95,6 +187,8 @@ sealed partial class Browser
         var copyPassword = new NeutralButton { Text = "パスワードをコピー" };
         copyPassword.SetBounds(368, 137, 118, 33);
         var feedback = new Label { Location = new Point(14, 181), Size = new Size(472, 27) };
+        if (new Uri(page).Scheme == Uri.UriSchemeHttp && !new Uri(page).IsLoopback)
+            feedback.Text = "この HTTP ページでは自動入力と候補表示は無効です。";
         var save = new NeutralButton { Text = "暗号化して保存" };
         save.SetBounds(341, 219, 145, 33);
         var remove = new NeutralButton { Text = "登録を削除", Enabled = false };
@@ -142,7 +236,7 @@ sealed partial class Browser
                 if (error == null)
                 {
                     remove.Enabled = true;
-                    if (activeTab != null) FillSavedCredential(activeTab);
+                    if (activeTab != null) { activeTab.CredentialVersion++; FillSavedCredential(activeTab); }
                 }
             }
             catch (CryptographicException) { feedback.Text = "暗号化できなかったため、保存できませんでした。"; }
@@ -163,6 +257,16 @@ sealed partial class Browser
                 id.Clear();
                 password.Clear();
                 remove.Enabled = false;
+                foreach (var tab in openTabs)
+                {
+                    Uri source;
+                    if (tab.Ready && Uri.TryCreate(tab.View.CoreWebView2.Source, UriKind.Absolute, out source) &&
+                        source.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped) == origin)
+                    {
+                        tab.CredentialVersion++;
+                        tab.CredentialToken = null;
+                    }
+                }
             }
             feedback.Text = error ?? "登録を削除しました。";
         };

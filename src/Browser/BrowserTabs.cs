@@ -20,6 +20,8 @@ sealed partial class Browser
         public string ZoomOrigin;
         public double FixedZoom;
         public bool Ready;
+        public int CredentialVersion;
+        public string CredentialToken;
         public Image Favicon;
         public int FaviconVersion;
         public BrowserTabGroup Group;
@@ -515,6 +517,7 @@ sealed partial class Browser
     void ActivateTab(BrowserTab tab)
     {
         if (activeTab == tab) return;
+        CloseCredentialChoice();
         if (activeTab != null) activeTab.View.Hide();
         activeTab = tab;
         tab.View.Show();

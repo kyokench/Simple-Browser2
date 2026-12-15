@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -104,7 +106,20 @@ sealed partial class Browser : Form
         Controls.Add(CreateBrowserContent());
         Controls.Add(bar);
 
-        back.Click += delegate { view.GoBack(); };
+        bool middleHandled = false;
+        back.MouseDown += (sender, args) => {
+            if (args.Button == MouseButtons.Middle) middleHandled = false;
+        };
+        back.Click += delegate {
+            middleHandled = (Control.MouseButtons & MouseButtons.Middle) != 0;
+            if ((ModifierKeys & Keys.Control) != 0 || middleHandled)
+                OpenPreviousPage();
+            else view.GoBack();
+        };
+        back.MouseUp += (sender, args) => {
+            if (args.Button == MouseButtons.Middle && !middleHandled && back.ClientRectangle.Contains(args.Location))
+                OpenPreviousPage();
+        };
         forward.Click += delegate { view.GoForward(); };
         reload.Click += delegate { ReloadCurrentPage(); };
         address.KeyDown += (sender, args) => {
@@ -203,6 +218,11 @@ sealed partial class Browser : Form
                 Uri senderPage;
                 if (!Uri.TryCreate(e.Source, UriKind.Absolute, out senderPage) ||
                     !senderPage.Equals(tabView.Source)) return;
+                if (target != null && target.StartsWith("simplebrowser:credential:", StringComparison.Ordinal))
+                {
+                    ShowCredentialChoice(tab, target);
+                    return;
+                }
                 if (target == "simplebrowser:toggle-ime" && senderPage.Equals(InputModePage))
                 {
                     if (tabView.ContainsFocus) ToggleInputMode();
@@ -279,6 +299,9 @@ sealed partial class Browser : Form
                 e.Cancel = activeTab != tab || !e.IsUserInitiated || !IsAppLink(e.Uri);
             };
             core.NavigationStarting += (s, e) => {
+                tab.CredentialVersion++;
+                tab.CredentialToken = null;
+                if (activeTab == tab) CloseCredentialChoice();
                 if (activeTab == tab && e.IsUserInitiated && !e.IsRedirected && IsAppLink(e.Uri)) return;
                 bool markdownPreview = tab.MarkdownNavigationPending &&
                     (e.Uri == "about:blank" || e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase));
@@ -609,6 +632,51 @@ sealed partial class Browser : Form
         }
         if (recordSearch && isSearch) RememberSearch(input.Trim());
         tab.View.CoreWebView2.Navigate(destination);
+    }
+
+    [DataContract]
+    sealed class TabHistory
+    {
+        [DataMember(Name = "currentIndex")] public int Index { get; set; }
+        [DataMember(Name = "entries")] public Entry[] Entries { get; set; }
+        [DataContract]
+        public sealed class Entry
+        {
+            [DataMember(Name = "url")] public string Url { get; set; }
+        }
+    }
+
+    static string PreviousPageUrl(string json)
+    {
+        using (var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json)))
+        {
+            var history = (TabHistory)new DataContractJsonSerializer(typeof(TabHistory)).ReadObject(input);
+            if (history == null || history.Entries == null || history.Index <= 0 ||
+                history.Index >= history.Entries.Length) return null;
+            var entry = history.Entries[history.Index - 1];
+            if (entry == null || !IsPageUrl(entry.Url)) return null;
+            var file = DocumentUri(entry.Url);
+            return IsWebAddress(entry.Url) || IsLocalHtml(file) || IsLocalPdf(file) ||
+                IsLocalMarkdown(file) ? entry.Url : null;
+        }
+    }
+
+    async void OpenPreviousPage()
+    {
+        if (!ready || !view.CanGoBack) return;
+        var tab = activeTab;
+        string url = null;
+        try
+        {
+            string json = await tab.View.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}");
+            url = PreviousPageUrl(json);
+        }
+        catch (COMException) { }
+        catch (InvalidOperationException) { }
+        catch (SerializationException) { }
+        if (IsDisposed || tab.View.IsDisposed || activeTab != tab) return;
+        if (url == null) SetTabStatus(tab, "前のページを新しいタブで開けません。");
+        else AddTab(url);
     }
 
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)

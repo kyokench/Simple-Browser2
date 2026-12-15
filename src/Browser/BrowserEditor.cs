@@ -102,6 +102,64 @@ sealed partial class Browser
         if (path != null) ShowFileEditor(path);
     }
 
+    static void AddEditorSearch(Form window, TextBox editor, FlowLayoutPanel bar)
+    {
+        var toggle = new Button { Text = "検索 (Ctrl+F)", AutoSize = true };
+        bar.Controls.Add(toggle);
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Visible = false,
+            Padding = new Padding(0, 0, 0, 5) };
+        var query = new TextBox { Width = 230, AccessibleName = "検索する文字列" };
+        var previous = new Button { Text = "前へ", AutoSize = true };
+        var next = new Button { Text = "次へ", AutoSize = true };
+        var close = new Button { Text = "×", AccessibleName = "検索を閉じる", Width = 34, Height = next.PreferredSize.Height };
+        var result = new Label { AutoSize = true, Margin = new Padding(6, 8, 6, 0) };
+        panel.Controls.AddRange(new Control[] { query, previous, next, close, result });
+        window.Controls.Add(panel);
+
+        Action show = delegate {
+            editor.HideSelection = false;
+            panel.Visible = true;
+            string selection = editor.SelectedText;
+            if (selection.Length > 0 && !selection.Contains("\n")) query.Text = selection;
+            query.Focus();
+            query.SelectAll();
+        };
+        Action hide = delegate {
+            panel.Visible = false;
+            editor.Focus();
+            editor.HideSelection = true;
+        };
+        Action<bool> find = backwards => {
+            if (!panel.Visible || query.TextLength == 0) { show(); return; }
+            string text = editor.Text, term = query.Text;
+            int start = editor.SelectionStart;
+            const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+            int match = backwards
+                ? (start == 0 ? -1 : text.LastIndexOf(term, start - 1, comparison))
+                : text.IndexOf(term, start + editor.SelectionLength, comparison);
+            bool wrapped = match < 0;
+            if (wrapped) match = backwards ? text.LastIndexOf(term, comparison) : text.IndexOf(term, comparison);
+            if (match < 0) { result.Text = "見つかりません"; return; }
+            editor.Select(match, term.Length);
+            editor.ScrollToCaret();
+            result.Text = wrapped ? (backwards ? "末尾から検索しました" : "先頭から検索しました") : "";
+        };
+        toggle.Click += delegate { show(); };
+        close.Click += delegate { hide(); };
+        previous.Click += delegate { find(true); };
+        next.Click += delegate { find(false); };
+        query.TextChanged += delegate { result.Text = ""; };
+        editor.TextChanged += delegate { result.Text = ""; };
+        window.KeyDown += (sender, e) => {
+            if (e.KeyData == (Keys.Control | Keys.F)) show();
+            else if (panel.Visible && e.KeyData == Keys.Escape) hide();
+            else if (e.KeyData == Keys.F3 || e.KeyData == (Keys.Shift | Keys.F3) ||
+                (query.Focused && e.KeyCode == Keys.Enter)) find(e.Shift);
+            else return;
+            e.SuppressKeyPress = true;
+        };
+    }
+
     void ShowFileEditor(string path)
     {
         var tab = activeTab;
@@ -157,6 +215,7 @@ sealed partial class Browser
                 Text = encoding.WebName, AutoSize = true, Margin = new Padding(6, 9, 12, 0)
             } });
             window.Controls.AddRange(new Control[] { editor, bar });
+            AddEditorSearch(window, editor, bar);
             string initialPath = path;
             bool refreshPage = false;
             bool dirty = false;

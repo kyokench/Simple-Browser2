@@ -790,6 +790,7 @@ sealed partial class Browser
 
     void CloseToolbarPopup()
     {
+        CloseCredentialChoice();
         if (toolbarMenu.Visible) toolbarMenu.Close(ToolStripDropDownCloseReason.AppClicked);
         if (activePopup != null) activePopup.Close();
     }
