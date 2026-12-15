@@ -22,7 +22,7 @@ try {
     $app = @('/target:winexe','/win32icon:assets\SimpleBrowser.ico','/win32manifest:assets\SimpleBrowser.manifest')
 
     Write-Host '[1/3] SimpleBrowser'
-    $browser = @('/reference:System.Security.dll',
+    $browser = @('/reference:System.Security.dll','/reference:System.Runtime.Serialization.dll',
         "/reference:$work\Microsoft.Web.WebView2.Core.dll",
         "/reference:$work\Microsoft.Web.WebView2.WinForms.dll",
         "/out:$work\SimpleBrowser.exe")
