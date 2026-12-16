@@ -286,6 +286,14 @@ sealed partial class Browser
         });
         menu.Items.Add("ID・パスワード", null, delegate { ShowCredentials(); });
         menu.Items.Add("ホームの設定", null, delegate { ShowHomeSettings(); });
+        menu.Items.Add("PDFの既定アプリとアイコンを設定…", null, delegate {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    Path.Combine(Application.StartupPath, "SimpleBrowserPDF.exe")) { UseShellExecute = false });
+            }
+            catch (System.ComponentModel.Win32Exception error) { MessageBox.Show(this, error.Message, "PDFの設定"); }
+        });
         homeOptions.Click += delegate { menu.Show(homeOptions, 0, homeOptions.Height); };
         Disposed += delegate { menu.Dispose(); };
         favorites.Click += delegate { ShowFavorites(); };

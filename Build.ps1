@@ -28,6 +28,8 @@ try {
         "/out:$work\SimpleBrowser.exe")
     $sources = @(Get-ChildItem src\Browser\*.cs -File | Sort-Object Name | ForEach-Object { $_.FullName })
     Invoke-ProjectCompiler ($app + $browser + $sources)
+    Invoke-ProjectCompiler @('/target:winexe','/win32icon:assets\SimpleBrowserPDF.ico',
+        "/out:$work\SimpleBrowserPDF.exe",'src\Pdf\SimpleBrowserPDF.cs')
 
     Write-Host '[2/3] ExcelEditor'
     $common = @('/nowarn:1685','/reference:netstandard.dll',
@@ -48,6 +50,7 @@ try {
     Copy-Item lib\WebView2\* bin -Force
     Copy-Item lib\ExcelEditor\* bin\ExcelEditor -Force
     Copy-Item "$work\SimpleBrowser.exe" bin -Force
+    Copy-Item "$work\SimpleBrowserPDF.exe" bin -Force
     Copy-Item "$excel\ExcelEditor.exe" bin\ExcelEditor -Force
     Write-Host 'Build complete: bin\SimpleBrowser.exe' -ForegroundColor Green
 }
