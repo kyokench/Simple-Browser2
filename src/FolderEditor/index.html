@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>フォルダ編集</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--base:#171c27;--side:#121722;--line:#2b3343;--muted:#94a3b9;--accent:#67dfc4;--width:255px}
+body{margin:0;display:grid;grid-template-rows:52px minmax(0,1fr) 28px;height:100vh;overflow:hidden;background:var(--base);color:#e0e7f0;font:13px "Segoe UI","Yu Gothic UI",sans-serif;user-select:none}
+button{font:inherit;background:none;border:0;border-radius:5px;color:inherit;padding:6px 9px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+button:hover{background:#303b4f}button:disabled{opacity:.4;cursor:default}button:focus-visible{outline:1px solid var(--accent)}
+svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header,footer,.head,#crumb,#tabs,.row,.tab{display:flex;align-items:center}
+header{padding:0 14px;gap:3px;border-bottom:1px solid var(--line);background:#101520}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px;margin-right:15px}
+.brand svg{color:var(--accent);width:24px;height:24px}
+.spacer{flex:1} .divider{height:21px;width:1px;background:var(--line);margin:0 6px}
+#save{background:var(--accent);color:#0c3331;font-weight:600;padding:7px 15px}
+#save:hover{background:#94f1da}
+main{display:grid;grid-template-columns:var(--width) 4px minmax(0,1fr);min-height:0}
+aside{display:flex;flex-direction:column;overflow:hidden;background:var(--side)}
+#resize{cursor:col-resize;border-left:1px solid var(--line)}#resize:hover{background:var(--accent)}
+.head{height:43px;padding:0 9px 0 16px;color:var(--muted);font-size:12px;letter-spacing:.08em;flex:none}
+#root{font-weight:600;padding:8px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+#root svg{color:var(--accent)}
+#tree{overflow:auto;padding:6px 0 18px;flex:1}
+.row{cursor:pointer;width:100%;gap:7px;height:30px;border-radius:0;text-align:left}
+.row:hover{background:#20293a}.row.current{background:#24394a;color:#fff}
+.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chevron{width:12px;font-size:17px;color:var(--muted);flex:none}
+.badge{width:19px;text-align:center;font:700 11px Consolas,monospace;color:#9bc3ee;flex:none}
+.row svg{color:#daba7d}
+section{min-width:0;min-height:0;display:flex;flex-direction:column}
+#tabs{height:43px;overflow:auto hidden;background:var(--side);flex:none;scrollbar-width:thin}
+.tab{cursor:pointer;flex:none;max-width:235px;min-width:100px;padding:0 8px 0 12px;height:100%;gap:8px;color:#a4afc2;border-top:2px solid transparent;border-right:1px solid var(--line)}
+.tab.active{background:var(--base);border-top-color:var(--accent);color:white}
+.tab button{padding:1px 5px;margin-left:auto;font-size:16px;color:#aeb9ce}
+.tab.dirty button{color:var(--accent)}
+.tab.dirty button:hover{font-size:0}
+.tab.dirty button:hover:after{content:"×";font-size:16px}
+#crumb{height:34px;padding:0 18px;color:var(--muted);font-size:12px;gap:8px;border-bottom:1px solid var(--line);flex:none}
+#workspace{flex:1;position:relative;min-height:0}
+#code,#empty{position:absolute;inset:0}
+#empty{display:flex;align-items:center;justify-content:center;flex-direction:column;color:var(--muted);background:var(--base);gap:9px}
+#empty>svg{width:54px;height:54px;color:var(--accent);stroke-width:1.25}
+h1{color:#f3f6fb;font-size:21px;margin:10px 0 0;font-weight:600}
+#empty button{margin-top:12px;background:#273447;padding:9px 18px}
+kbd{font:12px Consolas;color:#bbc7d7;background:#1a2432;border:1px solid #374558;padding:2px 5px;border-radius:4px}
+footer{background:#202a3b;color:#b8c9dc;gap:19px;padding:0 15px;font-size:12px}
+#message{color:var(--accent)}
+#wrap.on{background:#203d3d;color:var(--accent)}
+#code,#code .ace_gutter{background:var(--base)}
+#code .ace_gutter{color:#7686a0}
+#code .ace_active-line,#code .ace_gutter-active-line{background:#222c3c}
+#code .ace_cursor{color:var(--accent)}
+#code .ace_selection{background:#35577c}
+#code .ace_search{background:#263449;border:1px solid #42516a;padding:10px;color:white}
+#code .ace_search_field{background:#101722;color:white}
+#code .ace_searchbtn{background:#36455a;color:white}
+[hidden]{display:none!important}
+::-webkit-scrollbar{width:10px;height:6px}::-webkit-scrollbar-thumb{background:#394458;border-radius:6px}
+@media(max-width:930px){.brand span,header button>span{display:none}header{gap:6px}}
+</style></head>
+<body>
+<header>
+<div class="brand"><i data-icon="code"></i><span>フォルダ編集</span></div>
+<button id="new" title="新規ファイル  Ctrl+N"><i data-icon="new"></i>新規</button>
+<button id="save" title="保存  Ctrl+S"><i data-icon="save"></i>保存</button>
+<button id="all" title="すべて保存  Ctrl+Alt+S">すべて保存</button>
+<button id="as" title="名前を付けて保存  Ctrl+Shift+S">名前を付けて保存</button>
+<div class="spacer"></div>
+<button id="find" title="検索  Ctrl+F"><i data-icon="find"></i><span>検索</span></button>
+<button id="replace" title="置換  Ctrl+H">置換</button>
+<div class="divider"></div>
+<button id="wrap" title="折り返し  Alt+Z"><i data-icon="wrap"></i><span>折り返し</span></button>
+</header>
+<main>
+<aside><div class="head">ファイル<div class="spacer"></div><button id="refresh" title="一覧を更新"><i data-icon="refresh"></i></button></div>
+<div id="root"><i data-icon="folder"></i><div class="truncate" id="rootName"></div></div><div id="tree"></div></aside>
+<div id="resize"></div>
+<section><div id="tabs"></div><div id="crumb"><i data-icon="folder"></i><span id="path" class="truncate"></span></div>
+<div id="workspace"><div id="code" inert></div>
+<div id="empty"><i data-icon="code"></i><h1>ファイルを選択して編集</h1>
+<div>左の一覧からファイルを開くと、ここにタブが並びます。</div>
+<button id="start"><i data-icon="new"></i>新規ファイル <kbd>Ctrl+N</kbd></button></div>
+</div></section></main>
+<footer><span id="message" class="truncate">準備中…</span><span class="spacer"></span><span id="position"></span><span id="encoding"></span><span id="eol"></span><span id="language"></span></footer>
+<script src="ace.js"></script><script src="editor.js"></script>
+</body></html>

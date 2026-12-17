@@ -16,7 +16,8 @@ sealed partial class Browser
 
     static bool IsLaunchableDocument(Uri document)
     {
-        return IsLocalHtml(document) || IsLocalPdf(document) || IsLocalMarkdown(document) || IsInternetShortcut(document);
+        return IsLocalHtml(document) || IsLocalPdf(document) || IsLocalImage(document) ||
+            IsLocalMarkdown(document) || IsInternetShortcut(document);
     }
 
     static Uri GetExternalLaunchTarget(string input)

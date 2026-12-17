@@ -23,6 +23,11 @@ try {
 
     Write-Host '[1/3] SimpleBrowser'
     $browser = @('/reference:System.Security.dll','/reference:System.Runtime.Serialization.dll',
+        '/reference:System.Web.Extensions.dll',
+        '/resource:lib\Ace\ace-bundle.js,ace.js',
+        '/resource:src\FolderEditor\index.html,folder.html',
+        '/resource:src\FolderEditor\editor.js,editor.js',
+        '/resource:assets\PdfTab.png,PdfTab.png',
         "/reference:$work\Microsoft.Web.WebView2.Core.dll",
         "/reference:$work\Microsoft.Web.WebView2.WinForms.dll",
         "/out:$work\SimpleBrowser.exe")
@@ -48,6 +53,7 @@ try {
 
     New-Item -ItemType Directory -Force -Path bin\ExcelEditor | Out-Null
     Copy-Item lib\WebView2\* bin -Force
+    Copy-Item lib\Ace\Ace-LICENSE.txt bin -Force
     Copy-Item lib\ExcelEditor\* bin\ExcelEditor -Force
     Copy-Item "$work\SimpleBrowser.exe" bin -Force
     Copy-Item "$work\SimpleBrowserPDF.exe" bin -Force

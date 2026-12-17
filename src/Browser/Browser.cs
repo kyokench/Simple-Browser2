@@ -17,6 +17,21 @@ sealed partial class Browser : Form
     const string AppName = "シンプルブラウザ";
     const string PageInteractions = @"
         (() => {
+            window.addEventListener('dragover', event => {
+                if (!event.isTrusted || event.defaultPrevented || !event.dataTransfer.types.includes('Files') ||
+                    event.target.isContentEditable || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'copy';
+            });
+            window.addEventListener('drop', event => {
+                if (!event.isTrusted || event.defaultPrevented || window !== top ||
+                    event.target.isContentEditable || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
+                const files = Array.from(event.dataTransfer.files);
+                if (!files.length || !files.every(f => /\.(png|jpe?g|jfif|gif|webp|bmp|ico|avif|md|markdown)$/i.test(f.name))) return;
+                if (!window.chrome.webview.postMessageWithAdditionalObjects) return;
+                window.chrome.webview.postMessageWithAdditionalObjects('simplebrowser:drop',files);
+                event.preventDefault();
+            });
             window.addEventListener('pointerdown', event => {
                 if (event.isTrusted) window.chrome.webview.postMessage('simplebrowser:dismiss-popup');
             }, true);
@@ -101,6 +116,7 @@ sealed partial class Browser : Form
         EnableDocumentDrop(bar);
         EnableDocumentDrop(address);
         EnableDocumentDrop(tabList);
+        EnableDocumentDrop(pageHost);
         foreach (Control control in bar.Controls)
             if (control is Button) control.Font = toolbarFont;
         Controls.Add(CreateBrowserContent());
@@ -209,6 +225,18 @@ sealed partial class Browser : Form
                 string target;
                 try { target = e.TryGetWebMessageAsString(); }
                 catch (ArgumentException) { return; }
+                if (target == "simplebrowser:drop")
+                {
+                    if (e.AdditionalObjects == null) return;
+                    foreach (var item in e.AdditionalObjects)
+                    {
+                        var file = item as CoreWebView2File;
+                        Uri dropped = file == null ? null : DocumentUri(file.Path);
+                        if ((IsLocalImage(dropped) || IsLocalMarkdown(dropped)) && File.Exists(dropped.LocalPath))
+                            AddTab(dropped.AbsoluteUri);
+                    }
+                    return;
+                }
                 if (target == "simplebrowser:dismiss-popup")
                 {
                     CloseToolbarPopup();
@@ -266,6 +294,8 @@ sealed partial class Browser : Form
                 };
             };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(PageInteractions);
+            if (string.IsNullOrWhiteSpace(initialAddress) && core.Source == "about:blank")
+                await core.ExecuteScriptAsync(PageInteractions);
             if (IsDisposed || tabView.IsDisposed) return false;
             core.HistoryChanged += delegate { UpdateButtons(); };
             core.DocumentTitleChanged += delegate { UpdateTabTitle(tab); };
@@ -311,7 +341,8 @@ sealed partial class Browser : Form
                 Uri local = LocalUri(e.Uri);
                 bool fromLocalPage = IsLocalHtml(LocalUri(core.Source));
                 bool localClick = fromLocalPage && e.IsUserInitiated && !e.IsRedirected;
-                if (activeTab == tab && IsLocalPdf(local) && !local.Equals(explicitlyRequested) &&
+                if (activeTab == tab && (IsLocalPdf(local) || IsLocalImage(local) || IsLocalMarkdown(local)) &&
+                    !local.Equals(explicitlyRequested) &&
                     !e.IsRedirected && e.NavigationKind == CoreWebView2NavigationKind.NewDocument &&
                     e.IsUserInitiated && File.Exists(local.LocalPath))
                 {
@@ -329,10 +360,10 @@ sealed partial class Browser : Form
                 bool uncPdfAllowed = IsLocalPdf(document) && document.IsUnc && !e.IsRedirected &&
                     (document.Equals(explicitlyRequested) || e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
                      (e.NavigationKind == CoreWebView2NavigationKind.Reload && document.Equals(tabView.Source)));
-                bool localPageAllowed = (IsLocalHtml(local) || IsLocalPdf(local)) && !e.IsRedirected &&
+                bool localPageAllowed = (IsLocalHtml(local) || IsLocalPdf(local) || IsLocalImage(local)) && !e.IsRedirected &&
                     (local.Equals(explicitlyRequested) || localClick ||
                      e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
-                     (fromLocalPage && e.NavigationKind == CoreWebView2NavigationKind.Reload));
+                     (e.NavigationKind == CoreWebView2NavigationKind.Reload && local.Equals(tabView.Source)));
                 if (markdownPreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || uncPdfAllowed)
                 {
                     SetTabStatus(tab, "読み込み中…");
@@ -353,6 +384,7 @@ sealed partial class Browser : Form
                 if (e.IsSuccess)
                 {
                     SetTabStatus(tab, "準備完了");
+                    DetectDocumentIcon(tab);
                     FillSavedCredential(tab);
                 }
                 else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
@@ -406,7 +438,7 @@ sealed partial class Browser : Form
                     Uri local = LocalUri(e.Uri);
                     if (local != null && Directory.Exists(local.LocalPath))
                         OpenFolder(tab, local.LocalPath);
-                    else if (IsLocalHtml(local))
+                    else if (IsLocalHtml(local) || IsLocalImage(local) || IsLocalMarkdown(local))
                         AddTab(local.AbsoluteUri);
                 }
             };
@@ -417,11 +449,12 @@ sealed partial class Browser : Form
                 });
             };
             tab.Ready = true;
-            SetTabStatus(tab, "URL、検索語、またはローカル HTML のパスを入力してください。");
+            SetTabStatus(tab, "URL、検索語、またはファイルのパスを入力してください。");
             if (activeTab == tab)
             {
                 UpdateButtons();
-                address.Focus();
+                tabView.Focus();
+                if (tab.FindRequested) FocusPageSearch(tab);
             }
             Navigate(tab, initialAddress, false);
             return true;
@@ -443,7 +476,8 @@ sealed partial class Browser : Form
         address.Enabled = ready;
         home.Enabled = homeOptions.Enabled = favorites.Enabled = googleSearch.Enabled = ready;
         reload.Enabled = ready && (activeTab.MarkdownPage != null || IsWebAddress(view.CoreWebView2.Source) ||
-            IsLocalHtml(LocalUri(view.CoreWebView2.Source)) || IsLocalPdf(DocumentUri(view.CoreWebView2.Source)));
+            IsLocalHtml(LocalUri(view.CoreWebView2.Source)) || IsLocalImage(DocumentUri(view.CoreWebView2.Source)) ||
+            IsLocalPdf(DocumentUri(view.CoreWebView2.Source)));
         UpdateZoomDisplay();
         back.Enabled = ready && view.CanGoBack;
         forward.Enabled = ready && view.CanGoForward;
@@ -609,13 +643,13 @@ sealed partial class Browser : Form
                 ShowMarkdown(tab, local);
                 return;
             }
-            if ((IsLocalHtml(local) || IsLocalPdf(local)) && File.Exists(local.LocalPath))
+            if ((IsLocalHtml(local) || IsLocalPdf(local) || IsLocalImage(local)) && File.Exists(local.LocalPath))
             {
                 tab.RequestedLocalPage = local;
                 tab.View.CoreWebView2.Navigate(local.AbsoluteUri);
             }
             else
-                SetTabStatus(tab, "既存の HTML、PDF、または Markdown ファイルを指定してください。");
+                SetTabStatus(tab, "既存の HTML、PDF、画像、または Markdown ファイルを指定してください。");
             return;
         }
         if (input.TrimStart().StartsWith(@"\\", StringComparison.Ordinal))
@@ -656,7 +690,7 @@ sealed partial class Browser : Form
             var entry = history.Entries[history.Index - 1];
             if (entry == null || !IsPageUrl(entry.Url)) return null;
             var file = DocumentUri(entry.Url);
-            return IsWebAddress(entry.Url) || IsLocalHtml(file) || IsLocalPdf(file) ||
+            return IsWebAddress(entry.Url) || IsLocalHtml(file) || IsLocalPdf(file) || IsLocalImage(file) ||
                 IsLocalMarkdown(file) ? entry.Url : null;
         }
     }
@@ -679,8 +713,26 @@ sealed partial class Browser : Form
         else AddTab(url);
     }
 
+    void FocusPageSearch(BrowserTab tab)
+    {
+        tab.FindRequested = !tab.Ready;
+        if (!tab.Ready) return;
+        tab.View.Focus();
+        BeginInvoke((Action)delegate {
+            if (!IsDisposed && activeTab == tab && !tab.View.IsDisposed &&
+                tab.View.ContainsFocus && GetForegroundWindow() == Handle)
+                SendKeys.Send("^f");
+        });
+    }
+
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
+        if (keyData == (Keys.Control | Keys.F) && activeTab != null &&
+            (!ready || (!view.ContainsFocus && (address.Focused || tabList.Focused || newTabButton.Focused))))
+        {
+            FocusPageSearch(activeTab);
+            return true;
+        }
         if (keyData == (Keys.Control | Keys.Shift | Keys.T))
         {
             ReopenTab();

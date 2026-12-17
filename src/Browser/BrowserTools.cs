@@ -265,6 +265,8 @@ sealed partial class Browser
         var menu = toolbarMenu;
         menu.Items.Add("新規ファイルを作成…", null, delegate { ShowFileEditor(null); });
         menu.Items.Add("ファイルを開いて編集…", null, delegate { OpenFileForEditing(); });
+        menu.Items.Add("フォルダを開いて編集…", null, delegate { OpenFolderEditor(); });
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("新規Excelファイルを作成…", null, delegate { LaunchSpreadsheet(false); });
         menu.Items.Add("Excelファイルを開いて編集…", null, delegate { LaunchSpreadsheet(true); });
         menu.Items.Add(new ToolStripSeparator());
@@ -286,6 +288,7 @@ sealed partial class Browser
         });
         menu.Items.Add("ID・パスワード", null, delegate { ShowCredentials(); });
         menu.Items.Add("ホームの設定", null, delegate { ShowHomeSettings(); });
+        menu.Items.Add("画像の既定アプリを設定…", null, delegate { RegisterImageViewer(); });
         menu.Items.Add("PDFの既定アプリとアイコンを設定…", null, delegate {
             try
             {

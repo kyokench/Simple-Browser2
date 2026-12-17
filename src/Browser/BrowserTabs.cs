@@ -20,9 +20,12 @@ sealed partial class Browser
         public string ZoomOrigin;
         public double FixedZoom;
         public bool Ready;
+        public bool FindRequested;
         public int CredentialVersion;
         public string CredentialToken;
         public Image Favicon;
+        public DocumentKind Kind;
+        public string IconSource;
         public int FaviconVersion;
         public BrowserTabGroup Group;
         public string GroupPage;
@@ -423,11 +426,12 @@ sealed partial class Browser
         int iconSize = TabPixel(16);
         int iconX = compactTabSidebar ? bounds.Left + (bounds.Width - iconSize) / 2 : bounds.Left + TabPixel(9);
         int iconY = bounds.Top + (bounds.Height - iconSize) / 2;
-        if (tab.Favicon != null)
-            args.Graphics.DrawImage(tab.Favicon, new Rectangle(iconX, iconY, iconSize, iconSize));
+        Image icon = tab.Kind == DocumentKind.Page ? tab.Favicon : DocumentIcon(tab.Kind);
+        if (icon != null)
+            args.Graphics.DrawImage(icon, new Rectangle(iconX, iconY, iconSize, iconSize));
         using (var pen = new Pen(selected ? Color.FromArgb(38, 100, 176) : TabInk, 1.3f * tabScale))
         {
-            if (tab.Favicon == null)
+            if (icon == null)
             {
                 args.Graphics.DrawRectangle(pen, iconX + 1, iconY + 1, TabPixel(13), TabPixel(13));
                 int lineY = iconY + TabPixel(5);
@@ -522,6 +526,7 @@ sealed partial class Browser
         activeTab = tab;
         tab.View.Show();
         tab.View.BringToFront();
+        if (tab.Ready) tab.View.Focus();
         address.Text = TabAddress(tab);
         status.Text = tab.Status;
         UpdateTabTitle(tab);
@@ -704,6 +709,11 @@ sealed partial class Browser
     void UpdateTabTitle(BrowserTab tab)
     {
         string source = TabAddress(tab);
+        if (source != tab.IconSource)
+        {
+            tab.IconSource = source;
+            tab.Kind = FileKind(source);
+        }
         string title = tab.View.CoreWebView2 == null ? null : tab.View.CoreWebView2.DocumentTitle;
         tab.Title = tab.MarkdownPage != null ? Path.GetFileName(tab.MarkdownPage.LocalPath) :
             source.Length == 0 ? "新しいタブ" : string.IsNullOrWhiteSpace(title) ? source : title;
