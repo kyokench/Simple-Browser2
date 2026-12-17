@@ -66,7 +66,7 @@ sealed partial class Browser
     const int CompactTabWidth = 48;
     const int ExpandedTabMinimum = 125;
     const int DefaultTabWidth = 210;
-    const int DefaultTabRowHeight = 30;
+    const int DefaultTabRowHeight = 33;
     readonly Font tabTitleFont = new Font("Meiryo UI", 9.75f);
     float tabScale = 1f;
     int expandedTabWidth = DefaultTabWidth;
