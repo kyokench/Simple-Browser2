@@ -39,6 +39,12 @@ sealed partial class Browser
     {
         public Func<Point, bool> HandleLeftPress;
 
+        public TabListBox()
+        {
+            // The close button and title clipping both depend on the full row width.
+            SetStyle(ControlStyles.ResizeRedraw, true);
+        }
+
         protected override void WndProc(ref Message message)
         {
             const int LeftButtonDown = 0x0201;
@@ -60,7 +66,8 @@ sealed partial class Browser
     const int CompactTabWidth = 48;
     const int ExpandedTabMinimum = 125;
     const int DefaultTabWidth = 210;
-    const int DefaultTabRowHeight = 37;
+    const int DefaultTabRowHeight = 30;
+    readonly Font tabTitleFont = new Font("Meiryo UI", 9.75f);
     float tabScale = 1f;
     int expandedTabWidth = DefaultTabWidth;
     bool compactTabSidebar;
@@ -133,6 +140,7 @@ sealed partial class Browser
 
     Control CreateTabLayout()
     {
+        Disposed += delegate { tabTitleFont.Dispose(); };
         var side = new TableLayoutPanel {
             Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = TabBackground,
             ColumnCount = 1, RowCount = 4
@@ -399,7 +407,7 @@ sealed partial class Browser
         var groupHeader = tabList.Items[args.Index] as BrowserTabGroup;
         if (groupHeader != null)
         {
-            DrawGroupHeader(args, groupHeader);
+            DrawGroupHeader(args, groupHeader, bounds);
             DrawTabDropMarker(args);
             return;
         }
@@ -451,7 +459,7 @@ sealed partial class Browser
         {
             bounds.X += TabPixel(32);
             bounds.Width -= TabPixel(60);
-            TextRenderer.DrawText(args.Graphics, tab.Title, args.Font, bounds, TabInk,
+            TextRenderer.DrawText(args.Graphics, tab.Title, tabTitleFont, bounds, TabInk,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
         if (tab.Group != null)
@@ -468,17 +476,16 @@ sealed partial class Browser
         return TabGroupColors[group.Id[0] % TabGroupColors.Length];
     }
 
-    void DrawGroupHeader(DrawItemEventArgs args, BrowserTabGroup group)
+    void DrawGroupHeader(DrawItemEventArgs args, BrowserTabGroup group, Rectangle row)
     {
-        Rectangle row = args.Bounds;
         Color color = TabGroupColor(group);
-        var badge = Rectangle.Inflate(row, -TabPixel(3), -TabPixel(4));
+        var badge = Rectangle.Inflate(row, -TabPixel(3), -1);
         using (var fill = new SolidBrush(Color.FromArgb(tabDropGroup == group ? 115 : 42, color)))
             args.Graphics.FillRectangle(fill, badge);
         string arrow = group.IsCollapsed ? "▸" : "▾";
         if (compactTabSidebar)
         {
-            TextRenderer.DrawText(args.Graphics, arrow, args.Font, row, TabInk,
+            TextRenderer.DrawText(args.Graphics, arrow, tabTitleFont, row, TabInk,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
         else
@@ -486,7 +493,7 @@ sealed partial class Browser
             row.X += TabPixel(9);
             row.Width -= TabPixel(16);
             string label = arrow + "  " + group.Name + "  (" + openTabs.Count(tab => tab.Group == group) + ")";
-            TextRenderer.DrawText(args.Graphics, label, args.Font, row, TabInk,
+            TextRenderer.DrawText(args.Graphics, label, tabTitleFont, row, TabInk,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
         args.DrawFocusRectangle();
