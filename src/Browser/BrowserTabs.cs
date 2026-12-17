@@ -66,8 +66,8 @@ sealed partial class Browser
     const int CompactTabWidth = 48;
     const int ExpandedTabMinimum = 125;
     const int DefaultTabWidth = 210;
-    const int DefaultTabRowHeight = 33;
-    readonly Font tabTitleFont = new Font("Meiryo UI", 9.75f);
+    const int DefaultTabRowHeight = 36;
+    readonly Font tabTitleFont = new Font("Meiryo UI", 10.00f);
     float tabScale = 1f;
     int expandedTabWidth = DefaultTabWidth;
     bool compactTabSidebar;
@@ -630,7 +630,7 @@ sealed partial class Browser
         var input = new TextBox { Text = group.Name, AccessibleName = "グループ名", MaxLength = 120 };
         input.SetBounds(12, 15, 247, 28);
         var save = new NeutralButton { Text = "保存" };
-        save.SetBounds(269, 12, 84, 33);
+        save.SetBounds(269, 12, 84, 36);
         var feedback = new Label { Location = new Point(12, 56), Size = new Size(341, 44) };
         save.Click += delegate {
             string name = input.Text.Trim();
