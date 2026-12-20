@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -15,22 +15,17 @@ sealed partial class Browser
     void OpenFolderEditor()
     {
         string folder;
-        try { folder = PickEditorFolder(Handle); }
+        try { folder = PickFolder(Handle, "フォルダを開いて編集", "フォルダを開く"); }
         catch (COMException error)
         {
             MessageBox.Show(this,error.Message,"フォルダを選択できません");
             return;
         }
         if (folder == null) return;
-        var tab = activeTab;
-        string page = EditableFile();
-        using (var window = new FolderEditor(folder))
-        {
-            window.Icon = Icon;
-            window.ShowDialog(this);
-            if (page != null && tab == activeTab && window.Saved.Contains(page) &&
-                string.Equals(page, EditableFile(), StringComparison.OrdinalIgnoreCase)) ReloadCurrentPage();
-        }
+        var window = new FolderEditor(folder);
+        window.Icon = Icon;
+        window.FileSaved += RefreshEditedPage;
+        window.Show();
     }
 
     // IFileDialog and IShellItem methods must follow the native vtable order.
@@ -65,7 +60,7 @@ sealed partial class Browser
         void GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string path);
     }
 
-    static string PickEditorFolder(IntPtr owner)
+    static string PickFolder(IntPtr owner, string title, string ok)
     {
         const uint PickFolders = 0x20, ForceFileSystem = 0x40, PathMustExist = 0x800, FileSystemPath = 0x80058000;
         var clsid = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
@@ -76,9 +71,9 @@ sealed partial class Browser
             uint flags;
             dialog.GetOptions(out flags);
             dialog.SetOptions(flags | PickFolders | ForceFileSystem | PathMustExist);
-            dialog.SetTitle("フォルダを開いて編集");
+            dialog.SetTitle(title);
             dialog.SetFileNameLabel("フォルダのパス");
-            dialog.SetOkButtonLabel("フォルダを開く");
+            dialog.SetOkButtonLabel(ok);
             int result = dialog.Show(owner);
             if (result == unchecked((int)0x800704C7)) return null;
             Marshal.ThrowExceptionForHR(result);
@@ -98,13 +93,13 @@ sealed partial class Browser
     {
         const string EditorUrl = "https://folder-editor.invalid/";
         const int Limit = 8 * 1024 * 1024;
-        readonly string root;
+        string root, pickedFolder;
         readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 100000000 };
         readonly Dictionary<int, string> items = new Dictionary<int, string>();
         readonly Dictionary<string, int> ids = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<int, Document> documents = new Dictionary<int, Document>();
-        internal readonly HashSet<string> Saved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal event Action<string> FileSaved;
         int nextId;
         bool ready, allowClose;
 
@@ -116,8 +111,13 @@ sealed partial class Browser
             internal string Eol = "\r\n";
         }
 
-        internal FolderEditor(string directory)
+        readonly string initialFile;
+
+        internal FolderEditor(string directory) : this(directory, null) { }
+
+        internal FolderEditor(string directory, string file)
         {
+            initialFile = file;
             root = Path.GetFullPath(directory);
             Text = new DirectoryInfo(root).Name + "  —  フォルダ編集";
             StartPosition = FormStartPosition.CenterParent;
@@ -197,12 +197,80 @@ sealed partial class Browser
 
         void ListFolder(int id)
         {
-            var dir = new DirectoryInfo(items[id]);
-            var entries = dir.GetFileSystemInfos()
+            SendTree(id, new DirectoryInfo(items[id]).GetFileSystemInfos());
+        }
+
+        void SendTree(int id, FileSystemInfo[] files)
+        {
+            var entries = files
                 .Where(f => (f.Attributes & (FileAttributes.ReparsePoint | FileAttributes.System)) == 0)
                 .OrderByDescending(f => f is DirectoryInfo).ThenBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(f => new { id = ItemId(f.FullName), name = f.Name, folder = f is DirectoryInfo }).ToArray();
             Send(new { action = "tree", id, entries });
+        }
+
+        void SwitchFolder()
+        {
+            if (pickedFolder == null) throw new IOException("フォルダを選択してください。");
+            var directory = new DirectoryInfo(pickedFolder);
+            var files = directory.GetFileSystemInfos();
+            root = directory.FullName;
+            pickedFolder = null;
+            items.Clear();
+            ids.Clear();
+            documents.Clear();
+            items[0] = root;
+            Text = directory.Name + "  —  フォルダ編集";
+            Send(new { action = "init", root, name = directory.Name });
+            SendTree(0, files);
+        }
+
+        static string ChildPath(string directory, string name)
+        {
+            if (String.IsNullOrWhiteSpace(name) || name != name.Trim() || name.EndsWith(".") ||
+                name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                System.Text.RegularExpressions.Regex.IsMatch(name.Split('.')[0].TrimEnd(),
+                    @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                throw new IOException("使用できない名前です。パスではなく名前だけを入力してください。");
+            return Path.Combine(directory, name);
+        }
+
+        void CreateFile(int parent, string name)
+        {
+            string path = ChildPath(items[parent], name);
+            using (File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            Send(new { action = "created", parent });
+            OpenDocument(path);
+        }
+
+        void RenameItem(int id, string name)
+        {
+            if (id == 0) throw new IOException("作業フォルダの名前は変更できません。");
+            string old = items[id], path = ChildPath(Path.GetDirectoryName(old), name);
+            bool folder = Directory.Exists(old);
+            if (folder) Directory.Move(old, path);
+            else File.Move(old, path);
+            // Keep open sessions (including unsaved edits) attached to the moved files.
+            string prefix = old + Path.DirectorySeparatorChar;
+            Func<string,string> moved = p => p != null && (p.Equals(old,StringComparison.OrdinalIgnoreCase) ||
+                (folder && p.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))) ? path + p.Substring(old.Length) : null;
+            foreach (var pair in items.ToArray())
+            {
+                string updated = moved(pair.Value);
+                if (updated == null) continue;
+                ids.Remove(pair.Value);
+                items[pair.Key] = updated;
+                ids[updated] = pair.Key;
+            }
+            var changes = new Dictionary<string,string>();
+            foreach (var pair in documents)
+            {
+                string updated = moved(pair.Value.Path);
+                if (updated == null) continue;
+                pair.Value.Path = updated;
+                changes.Add(pair.Key.ToString(),updated);
+            }
+            Send(new { action = "renamed", changes });
         }
 
         void OpenDocument(string path)
@@ -262,8 +330,8 @@ sealed partial class Browser
             SaveSource(path,original,bytes);
             doc.Path = path;
             doc.Bytes = bytes;
-            Saved.Add(path);
             Send(new { action = "saved", id, path });
+            if (FileSaved != null) FileSaved(path);
         }
 
         void Dispatch(string request)
@@ -275,11 +343,21 @@ sealed partial class Browser
                 switch ((string)msg["action"])
                 {
                     case "ready":
+                        if (ready) break;
                         ready = true;
                         Send(new { action = "init", root, name = new DirectoryInfo(root).Name });
-                        ListFolder(0);
+                        try { if (initialFile != null) OpenDocument(initialFile); }
+                        finally { ListFolder(0); }
                         break;
                     case "tree": ListFolder(id); break;
+                    case "create": CreateFile(id,(string)msg["name"]); break;
+                    case "rename": RenameItem(id,(string)msg["name"]); break;
+                    case "pickFolder":
+                        pickedFolder = PickFolder(Handle, "別のフォルダを開く", "フォルダを開く");
+                        if (String.Equals(root,pickedFolder,StringComparison.OrdinalIgnoreCase)) pickedFolder = null;
+                        Send(new { action = pickedFolder == null ? "cancel" : "picked" });
+                        break;
+                    case "switchFolder": SwitchFolder(); break;
                     case "open": OpenDocument(items[id]); break;
                     case "new": OpenDocument(null); break;
                     case "save": SaveDocument(id,(string)msg["text"],(bool)msg["saveAs"]); break;

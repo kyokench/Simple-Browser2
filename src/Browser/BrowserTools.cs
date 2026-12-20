@@ -239,15 +239,18 @@ sealed partial class Browser
         bar.Controls.Add(googleSearch, 6, 0);
         bar.Controls.Add(favorites, 7, 0);
         bar.Controls.Add(pdfButton, 8, 0);
-        bar.Controls.Add(editButton, 9, 0);
+        bar.Controls.Add(screenshotButton, 9, 0);
+        screenshotButton.Paint += DrawCamera;
+        screenshotButton.Click += delegate { ShowScreenshots(); };
+        bar.Controls.Add(editButton, 10, 0);
         editButton.Paint += DrawEditIcon;
-        bar.Controls.Add(homeOptions, 11, 0);
+        bar.Controls.Add(homeOptions, 12, 0);
         editButton.Click += delegate { EditCurrentFile(); };
         homeOptions.FlatStyle = FlatStyle.Flat;
         homeOptions.FlatAppearance.BorderSize = 0;
 
         var tooltips = new ToolTip();
-        foreach (Button button in new[] { sidebarButton, back, forward, reload, home, homeOptions, favorites, notes, googleSearch, pdfButton, editButton })
+        foreach (Button button in new[] { sidebarButton, back, forward, reload, home, homeOptions, favorites, notes, googleSearch, pdfButton, screenshotButton, editButton })
             tooltips.SetToolTip(button, button.AccessibleName);
         Disposed += delegate { tooltips.Dispose(); };
 
@@ -289,14 +292,16 @@ sealed partial class Browser
         menu.Items.Add("ID・パスワード", null, delegate { ShowCredentials(); });
         menu.Items.Add("ホームの設定", null, delegate { ShowHomeSettings(); });
         menu.Items.Add("画像の既定アプリを設定…", null, delegate { RegisterImageViewer(); });
-        menu.Items.Add("PDFの既定アプリとアイコンを設定…", null, delegate {
+        Action<string> registerDocument = kind => {
             try
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                    Path.Combine(Application.StartupPath, "SimpleBrowserPDF.exe")) { UseShellExecute = false });
+                    Path.Combine(Application.StartupPath, "SimpleBrowser" + kind + ".exe")) { UseShellExecute = false });
             }
-            catch (System.ComponentModel.Win32Exception error) { MessageBox.Show(this, error.Message, "PDFの設定"); }
-        });
+            catch (System.ComponentModel.Win32Exception error) { MessageBox.Show(this, error.Message, "既定のアプリの設定"); }
+        };
+        menu.Items.Add("PDFの既定アプリとアイコンを設定…", null, delegate { registerDocument("PDF"); });
+        menu.Items.Add("テキストの既定アプリとアイコンを設定…", null, delegate { registerDocument("Text"); });
         homeOptions.Click += delegate { menu.Show(homeOptions, 0, homeOptions.Height); };
         Disposed += delegate { menu.Dispose(); };
         favorites.Click += delegate { ShowFavorites(); };

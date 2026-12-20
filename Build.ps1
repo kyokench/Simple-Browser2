@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -28,6 +28,7 @@ try {
         '/resource:src\FolderEditor\index.html,folder.html',
         '/resource:src\FolderEditor\editor.js,editor.js',
         '/resource:assets\PdfTab.png,PdfTab.png',
+        '/resource:assets\SimpleBrowser.ico,SimpleBrowser.ico',
         "/reference:$work\Microsoft.Web.WebView2.Core.dll",
         "/reference:$work\Microsoft.Web.WebView2.WinForms.dll",
         "/out:$work\SimpleBrowser.exe")
@@ -35,6 +36,8 @@ try {
     Invoke-ProjectCompiler ($app + $browser + $sources)
     Invoke-ProjectCompiler @('/target:winexe','/win32icon:assets\SimpleBrowserPDF.ico',
         "/out:$work\SimpleBrowserPDF.exe",'src\Pdf\SimpleBrowserPDF.cs')
+    Invoke-ProjectCompiler @('/target:winexe','/define:TEXT_EDITOR','/win32icon:assets\SimpleBrowserText.ico',
+        "/out:$work\SimpleBrowserText.exe",'src\Pdf\SimpleBrowserPDF.cs')
 
     Write-Host '[2/3] ExcelEditor'
     $common = @('/nowarn:1685','/reference:netstandard.dll',
@@ -53,10 +56,12 @@ try {
 
     New-Item -ItemType Directory -Force -Path bin\ExcelEditor | Out-Null
     Copy-Item lib\WebView2\* bin -Force
+    Copy-Item src\ExplorerMenu\* bin -Force
     Copy-Item lib\Ace\Ace-LICENSE.txt bin -Force
     Copy-Item lib\ExcelEditor\* bin\ExcelEditor -Force
     Copy-Item "$work\SimpleBrowser.exe" bin -Force
     Copy-Item "$work\SimpleBrowserPDF.exe" bin -Force
+    Copy-Item "$work\SimpleBrowserText.exe" bin -Force
     Copy-Item "$excel\ExcelEditor.exe" bin\ExcelEditor -Force
     Write-Host 'Build complete: bin\SimpleBrowser.exe' -ForegroundColor Green
 }

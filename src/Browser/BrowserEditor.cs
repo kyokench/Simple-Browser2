@@ -160,9 +160,18 @@ sealed partial class Browser
         };
     }
 
-    void ShowFileEditor(string path)
+    sealed class TextEditorWindow : Form { }
+
+    void RefreshEditedPage(string path)
     {
-        var tab = activeTab;
+        if (!IsDisposed && !Disposing && path != null &&
+            string.Equals(EditableFile(), path, StringComparison.OrdinalIgnoreCase)) ReloadCurrentPage();
+    }
+
+    void ShowFileEditor(string path) { RunTextEditor(this, path); }
+
+    static void RunTextEditor(Browser owner, string path)
+    {
         byte[] original = null;
         Encoding encoding = new UTF8Encoding(false, true);
         string source = "";
@@ -177,17 +186,20 @@ sealed partial class Browser
         catch (Exception error)
         {
             if (!IsStorageError(error) && !(error is ArgumentException)) throw;
-            MessageBox.Show(this, error.Message, "ファイルを開けません");
+            MessageBox.Show(owner, error.Message, "ファイルを開けません");
             return;
         }
         string newline = path == null || source.Contains("\r\n") ? "\r\n" : source.Contains("\r") ? "\r" : "\n";
-        using (var window = new Form {
-            Text = "ファイルの編集 — " + (path ?? "無題"), Font = Font, StartPosition = FormStartPosition.CenterParent,
+        var standaloneFont = new Font("Meiryo UI", 10.5f);
+        var window = new TextEditorWindow {
+            Text = "ファイルの編集 — " + (path ?? "無題"), Font = standaloneFont,
+            StartPosition = FormStartPosition.CenterScreen,
             ClientSize = new Size(1200, 820), MinimumSize = new Size(480, 300), KeyPreview = true,
-            Padding = new Padding(8), ShowInTaskbar = false
-        })
+            Padding = new Padding(8), ShowInTaskbar = true
+        };
+        window.Disposed += delegate { standaloneFont.Dispose(); };
         {
-            var area = Screen.FromControl(this).WorkingArea;
+            var area = (owner == null ? Screen.FromPoint(Cursor.Position) : Screen.FromControl(owner)).WorkingArea;
             window.Size = new Size(Math.Min(window.Width, area.Width - 32),
                                    Math.Min(window.Height, area.Height - 32));
             var editor = new TextBox {
@@ -216,8 +228,6 @@ sealed partial class Browser
             } });
             window.Controls.AddRange(new Control[] { editor, bar });
             AddEditorSearch(window, editor, bar);
-            string initialPath = path;
-            bool refreshPage = false;
             bool dirty = false;
             editor.TextChanged += delegate { dirty = true; save.Enabled = true; };
             Action<bool> writeFile = chooseName => {
@@ -256,9 +266,9 @@ sealed partial class Browser
                     save.Text = "上書き保存 (Ctrl+S)";
                     original = bytes;
                     saveAs.Visible = true;
-                    if (string.Equals(path, initialPath, StringComparison.OrdinalIgnoreCase)) refreshPage = true;
                     dirty = false;
                     save.Enabled = false;
+                    if (owner != null) owner.RefreshEditedPage(path);
                 }
                 catch (Exception error)
                 {
@@ -288,9 +298,8 @@ sealed partial class Browser
                 e.Cancel = answer != DialogResult.No && dirty;
             };
             window.Shown += delegate { editor.Focus(); editor.Select(0, 0); };
-            window.ShowDialog(this);
-            if (refreshPage && activeTab == tab &&
-                string.Equals(EditableFile(), initialPath, StringComparison.OrdinalIgnoreCase)) ReloadCurrentPage();
+            if (owner == null) Application.Run(window);
+            else window.Show();
         }
     }
 }

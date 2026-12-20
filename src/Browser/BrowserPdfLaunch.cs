@@ -28,6 +28,8 @@ sealed partial class Browser
             return address.UserInfo.Length == 0 ? address : null;
         }
         Uri document = DocumentUri(input);
+        // Let the receiving tab check image availability, including slow network paths.
+        if (IsLocalImage(document)) return document;
         return IsLaunchableDocument(document) && File.Exists(document.LocalPath) ? document : null;
     }
 
@@ -43,16 +45,23 @@ sealed partial class Browser
     [DllImport("user32.dll")]
     static extern bool AllowSetForegroundWindow(uint processId);
 
-    static bool ForwardDocumentToOpenBrowser(string path)
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool WaitNamedPipe(string name, uint timeout);
+
+    static bool ForwardDocumentToOpenBrowser(Uri target)
     {
-        byte[] message = Encoding.UTF8.GetBytes(path);
+        byte[] message = Encoding.UTF8.GetBytes(target.AbsoluteUri);
         if (message.Length > MaximumDocumentLaunchBytes) return false;
         try
         {
             using (var identity = WindowsIdentity.GetCurrent())
             using (var pipe = new NamedPipeClientStream(".", DocumentPipeName(identity.User), PipeDirection.Out))
             {
-                pipe.Connect(650);
+                // A busy listener still exists while it finishes a previous request.
+                string name = @"\\.\pipe\" + DocumentPipeName(identity.User);
+                bool busy = IsLocalImage(target) && !WaitNamedPipe(name, 1) &&
+                    Marshal.GetLastWin32Error() == 121; // ERROR_SEM_TIMEOUT
+                pipe.Connect(busy ? 5000 : 650);
                 uint processId;
                 if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out processId))
                     AllowSetForegroundWindow(processId);
@@ -108,12 +117,12 @@ sealed partial class Browser
                         if (bytes.Length != length) continue;
                         string path = Encoding.UTF8.GetString(bytes);
                         BeginInvoke((Action)delegate {
-                            if (IsDisposed) return;
+                            if (IsDisposed || Disposing) return;
                             Uri target = GetExternalLaunchTarget(path);
                             if (target == null) return;
-                            AddTab(target.AbsoluteUri);
                             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                             Activate();
+                            AddTab(target.AbsoluteUri);
                         });
                     }
                 }

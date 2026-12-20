@@ -11,6 +11,12 @@ sealed partial class Browser
 {
     ContextMenuStrip credentialChoice;
 
+    static bool IsServerNameHttp(Uri page)
+    {
+        return page != null && page.Scheme == Uri.UriSchemeHttp && !page.IsLoopback &&
+            page.HostNameType == UriHostNameType.Dns && !page.IdnHost.Contains(".") && page.UserInfo.Length == 0;
+    }
+
     void CloseCredentialChoice()
     {
         if (credentialChoice != null) credentialChoice.Close();
@@ -30,7 +36,9 @@ sealed partial class Browser
         var menu = new ContextMenuStrip();
         credentialChoice = menu;
         string label = parts[3] == "id" ? "保存済みのIDを入力" : "保存済みのパスワードを入力";
-        menu.Items.Add(label + "  ·  " + new Uri(source).Host, null, delegate {
+        var page = new Uri(source);
+        bool http = IsServerNameHttp(page);
+        menu.Items.Add(label + "  ·  " + page.Authority + (http ? "（HTTP・暗号化なし）" : ""), null, delegate {
             if (activeTab == tab && version == tab.CredentialVersion && !tab.View.IsDisposed &&
                 source == tab.View.CoreWebView2.Source) FillSavedCredential(tab, parts[3]);
         });
@@ -73,8 +81,11 @@ sealed partial class Browser
         {
             var core = tab.View.CoreWebView2;
             Uri page;
-            if (core == null || !Uri.TryCreate(core.Source, UriKind.Absolute, out page) ||
-                (page.Scheme != Uri.UriSchemeHttps && !(page.Scheme == Uri.UriSchemeHttp && page.IsLoopback))) return;
+            if (core == null) return;
+            string source = core.Source;
+            if (!Uri.TryCreate(source, UriKind.Absolute, out page)) return;
+            bool http = IsServerNameHttp(page);
+            if (!http && page.Scheme != Uri.UriSchemeHttps && !(page.Scheme == Uri.UriSchemeHttp && page.IsLoopback)) return;
             string origin = page.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
             var entry = BrowserData.Load().Credentials.FirstOrDefault(item => item.Origin == origin);
             if (entry == null) return;
@@ -84,11 +95,12 @@ sealed partial class Browser
                 tab.CredentialToken = Guid.NewGuid().ToString("N");
                 await core.ExecuteScriptAsync(CredentialChoices + "(" + JavaScriptText(origin) + "," +
                     JavaScriptText(tab.CredentialToken) + ");");
+                if (http && !entry.AllowHttpAutofill) return;
             }
             foreach (int delay in new[] { 0, 500, 1500, 3000 })
             {
                 if (delay > 0) await System.Threading.Tasks.Task.Delay(delay);
-                if (tab.View.IsDisposed || version != tab.CredentialVersion) return;
+                if (tab.View.IsDisposed || version != tab.CredentialVersion || core.Source != source) return;
                 var values = UnprotectCredential(origin, entry.EncryptedValue);
                 string result = await core.ExecuteScriptAsync(CredentialFillScript(origin, values.Item1,
                     manual == "id" ? "" : values.Item2, manual));
@@ -162,7 +174,10 @@ sealed partial class Browser
         string origin = IsWebAddress(page)
             ? new Uri(page).GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)
             : null;
-        var window = ToolWindow(homeOptions, "ID・パスワード", new Size(500, origin == null ? 83 : 266));
+        var current = origin == null ? null : new Uri(page);
+        bool serverHttp = IsServerNameHttp(current);
+        int offset = serverHttp ? 69 : 0;
+        var window = ToolWindow(homeOptions, "ID・パスワード", new Size(500, origin == null ? 83 : 266 + offset));
         if (origin == null)
         {
             window.Controls.Add(new Label {
@@ -186,17 +201,26 @@ sealed partial class Browser
         password.SetBounds(14, 139, 346, 30);
         var copyPassword = new NeutralButton { Text = "パスワードをコピー" };
         copyPassword.SetBounds(368, 137, 118, 33);
-        var feedback = new Label { Location = new Point(14, 181), Size = new Size(472, 27) };
-        if (new Uri(page).Scheme == Uri.UriSchemeHttp && !new Uri(page).IsLoopback)
+        var allowHttp = new CheckBox { Text = "このサーバーで自動入力を許可する", AutoSize = true,
+            Location = new Point(14, 183) };
+        if (serverHttp)
+        {
+            window.Controls.Add(allowHttp);
+            window.Controls.Add(new Label { Text = "HTTP通信は暗号化されません。オフでも空欄をクリックすると候補が出ます。",
+                ForeColor = Color.Maroon, Location = new Point(14, 211), Size = new Size(472, 40) });
+        }
+        var feedback = new Label { Location = new Point(14, 181 + offset), Size = new Size(472, 27) };
+        if (!serverHttp && current.Scheme == Uri.UriSchemeHttp && !current.IsLoopback)
             feedback.Text = "この HTTP ページでは自動入力と候補表示は無効です。";
         var save = new NeutralButton { Text = "暗号化して保存" };
-        save.SetBounds(341, 219, 145, 33);
+        save.SetBounds(341, 219 + offset, 145, 33);
         var remove = new NeutralButton { Text = "登録を削除", Enabled = false };
-        remove.SetBounds(14, 219, 137, 33);
+        remove.SetBounds(14, 219 + offset, 137, 33);
 
         var stored = ReadBrowserData().Credentials.FirstOrDefault(item => item.Origin == origin);
         if (stored != null)
         {
+            allowHttp.Checked = serverHttp && stored.AllowHttpAutofill;
             remove.Enabled = true;
             try
             {
@@ -230,13 +254,21 @@ sealed partial class Browser
                 string encrypted = ProtectCredential(origin, id.Text, password.Text);
                 string error = SaveBrowserData(data => {
                     data.Credentials.RemoveAll(item => item.Origin == origin);
-                    data.Credentials.Add(new BrowserCredential { Origin = origin, EncryptedValue = encrypted });
+                    data.Credentials.Add(new BrowserCredential { Origin = origin, EncryptedValue = encrypted,
+                        AllowHttpAutofill = serverHttp && allowHttp.Checked });
                 }, "ID・パスワードを保存しました。");
                 feedback.Text = error ?? "暗号化して保存しました。";
                 if (error == null)
                 {
                     remove.Enabled = true;
-                    if (activeTab != null) { activeTab.CredentialVersion++; FillSavedCredential(activeTab); }
+                    foreach (var tab in openTabs)
+                    {
+                        Uri source;
+                        if (!tab.Ready || !Uri.TryCreate(tab.View.CoreWebView2.Source, UriKind.Absolute, out source) ||
+                            source.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped) != origin) continue;
+                        tab.CredentialVersion++;
+                        FillSavedCredential(tab);
+                    }
                 }
             }
             catch (CryptographicException) { feedback.Text = "暗号化できなかったため、保存できませんでした。"; }
@@ -257,6 +289,7 @@ sealed partial class Browser
                 id.Clear();
                 password.Clear();
                 remove.Enabled = false;
+                allowHttp.Checked = false;
                 foreach (var tab in openTabs)
                 {
                     Uri source;

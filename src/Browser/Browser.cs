@@ -73,18 +73,68 @@ sealed partial class Browser : Form
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--edit-in-folder")
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            if (!File.Exists(args[1]))
+            {
+                MessageBox.Show("ファイルが見つからないか、アクセスできません。\n" + args[1], "フォルダ編集");
+                return;
+            }
+            string path = Path.GetFullPath(args[1]);
+            using (var window = new FolderEditor(Path.GetDirectoryName(path), path))
+            {
+                window.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                window.StartPosition = FormStartPosition.CenterScreen;
+                Application.Run(window);
+            }
+            return;
+        }
         string initialAddress = args.Length == 0 ? "" : string.Join(" ", args);
+        Uri textFile;
+        if (Uri.TryCreate(initialAddress, UriKind.Absolute, out textFile) && textFile.IsFile &&
+            textFile.LocalPath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            RunTextEditor(null, textFile.LocalPath);
+            return;
+        }
         Uri launchTarget = GetExternalLaunchTarget(initialAddress);
-        if (launchTarget != null && ForwardDocumentToOpenBrowser(launchTarget.AbsoluteUri)) return;
+        if (launchTarget != null && ForwardDocumentToOpenBrowser(launchTarget)) return;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new Browser(initialAddress));
+        Application.Run(new BrowserLifetime(new Browser(initialAddress)));
     }
 
-    Browser(string initialAddress)
+    // Editors and popup windows can remain open after the first browser closes.
+    sealed class BrowserLifetime : ApplicationContext
     {
+        public BrowserLifetime(Browser browser) : base(browser) { }
+        protected override void OnMainFormClosed(object sender, EventArgs e)
+        {
+            foreach (Form window in Application.OpenForms)
+                if (window != MainForm && !window.IsDisposed && !window.Disposing &&
+                    (window is Browser || window is FolderEditor || window is TextEditorWindow || window is ScreenshotWindow))
+                {
+                    MainForm = window;
+                    return;
+                }
+            base.OnMainFormClosed(sender, e);
+        }
+    }
+
+    readonly bool popupWindow;
+    Browser(string initialAddress) : this(initialAddress, false) { }
+    Browser(string initialAddress, bool popup)
+    {
+        popupWindow = popup;
         Text = AppName;
-        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        // Select the native system icon size instead of scaling a fixed shell icon.
+        using (var icons = typeof(Browser).Assembly.GetManifestResourceStream("SimpleBrowser.ico"))
+            Icon = icons == null ? Icon.ExtractAssociatedIcon(Application.ExecutablePath)
+                : new Icon(icons, SystemInformation.IconSize);
         ClientSize = new Size(Math.Min(1260, Screen.PrimaryScreen.WorkingArea.Width - 32), 740);
         MinimumSize = new Size(610, 360);
         StartPosition = FormStartPosition.CenterScreen;
@@ -99,12 +149,12 @@ sealed partial class Browser : Form
 
         var bar = new TableLayoutPanel {
             Dock = DockStyle.Top, Height = 55, Padding = new Padding(9, 8, 9, 8),
-            ColumnCount = 12, RowCount = 1, BackColor = Color.FromArgb(235, 241, 248)
+            ColumnCount = 13, RowCount = 1, BackColor = Color.FromArgb(235, 241, 248)
         };
         const int toolbarButtonWidth = 49;
         for (int i = 0; i < 4; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, toolbarButtonWidth));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 89));
-        for (int i = 0; i < 5; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, toolbarButtonWidth));
+        for (int i = 0; i < 6; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, toolbarButtonWidth));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 11));
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, toolbarButtonWidth));
         address.Margin = new Padding(5, 6, 5, 0);
@@ -147,8 +197,9 @@ sealed partial class Browser : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         UpdateButtons();
         Shown += delegate {
-            StartDocumentListener();
             ApplyTabDpi();
+            if (popupWindow) return;
+            StartDocumentListener();
             RestoreTabGroups(initialAddress);
         };
     }
@@ -202,6 +253,271 @@ sealed partial class Browser : Form
     [DllImport("user32.dll")]
     static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extraInfo);
 
+    // A live WebView can move between browser windows. Resolve its owner at event time.
+    static async Task BindTabEvents(BrowserTab tab, string initialAddress)
+    {
+        var tabView = tab.View;
+        var core = tabView.CoreWebView2;
+        core.Settings.IsWebMessageEnabled = true;
+        core.Settings.AreHostObjectsAllowed = false;
+        core.WebMessageReceived += (s, e) => {
+            if (tab.Owner.activeTab != tab) return;
+            string target;
+            try { target = e.TryGetWebMessageAsString(); }
+            catch (ArgumentException) { return; }
+            if (target == "simplebrowser:drop")
+            {
+                if (e.AdditionalObjects == null) return;
+                foreach (var item in e.AdditionalObjects)
+                {
+                    var file = item as CoreWebView2File;
+                    Uri dropped = file == null ? null : DocumentUri(file.Path);
+                    if ((IsLocalImage(dropped) || IsLocalMarkdown(dropped)) && File.Exists(dropped.LocalPath))
+                        tab.Owner.AddTab(dropped.AbsoluteUri);
+                }
+                return;
+            }
+            if (target == "simplebrowser:dismiss-popup")
+            {
+                tab.Owner.CloseToolbarPopup();
+                return;
+            }
+
+            Uri senderPage;
+            if (!Uri.TryCreate(e.Source, UriKind.Absolute, out senderPage) ||
+                !senderPage.Equals(tabView.Source)) return;
+            if (target != null && target.StartsWith("simplebrowser:credential:", StringComparison.Ordinal))
+            {
+                tab.Owner.ShowCredentialChoice(tab, target);
+                return;
+            }
+            if (target == "simplebrowser:toggle-ime" && senderPage.Equals(InputModePage))
+            {
+                if (tabView.ContainsFocus) tab.Owner.ToggleInputMode();
+                return;
+            }
+            bool localWeb = IsWebAddress(e.Source) && senderPage.IsLoopback;
+            if (!localWeb && !IsLocalHtml(LocalUri(e.Source))) return;
+
+            Uri share = ManualShareUri(target);
+            if (share != null)
+            {
+                if (IsLocalPdf(share) || IsInternetShortcut(share)) tab.Owner.AddTab(share.AbsoluteUri);
+                else tab.Owner.OpenFolder(tab, share.LocalPath, true);
+                return;
+            }
+            Uri local = localWeb ? LocalUri(target) : null;
+            if (IsLocalHtml(local) &&
+                (senderPage.AbsolutePath.Equals("/manual2", StringComparison.OrdinalIgnoreCase) ||
+                 senderPage.AbsolutePath.StartsWith("/manual2/", StringComparison.OrdinalIgnoreCase)))
+            {
+                tab.Owner.Navigate(tab, local.AbsoluteUri, false);
+                return;
+            }
+            if (local == null || !Directory.Exists(local.LocalPath))
+            {
+                tab.Owner.SetTabStatus(tab, "リンク先のフォルダを開けませんでした。");
+                return;
+            }
+
+            tab.Owner.OpenFolder(tab, local.LocalPath);
+        };
+        core.FrameCreated += (s, e) => {
+            e.Frame.WebMessageReceived += (frame, message) => {
+                if (tab.Owner.activeTab != tab || (tab.Owner.activePopup == null && !tab.Owner.toolbarMenu.Visible)) return;
+                try
+                {
+                    if (message.TryGetWebMessageAsString() == "simplebrowser:dismiss-popup")
+                        tab.Owner.CloseToolbarPopup();
+                }
+                catch (ArgumentException) { }
+            };
+        };
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(PageInteractions);
+        if (string.IsNullOrWhiteSpace(initialAddress) && core.Source == "about:blank")
+            await core.ExecuteScriptAsync(PageInteractions);
+        if (tab.Owner.IsDisposed || tabView.IsDisposed) return;
+        core.HistoryChanged += delegate { tab.Owner.UpdateButtons(); };
+        core.DocumentTitleChanged += delegate { tab.Owner.UpdateTabTitle(tab); };
+        core.FaviconChanged += delegate { tab.Owner.UpdateTabFavicon(tab); };
+        tabView.ZoomFactorChanged += delegate {
+            if (tab == tab.Owner.activeTab && tab.FixedZoom > 0 &&
+                (ModifierKeys & Keys.Control) != 0 &&
+                Math.Abs(tabView.ZoomFactor - tab.FixedZoom) > 0.0001)
+                tab.Owner.SaveSiteZoom(tab.ZoomOrigin, tabView.ZoomFactor);
+            ApplyFixedZoom(tab);
+            if (tab == tab.Owner.activeTab) tab.Owner.UpdateZoomDisplay();
+        };
+        core.SourceChanged += delegate {
+            tab.Owner.RestoreSiteZoom(tab);
+            if (core.Source != "about:blank" && !core.Source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
+                tab.MarkdownPage = null;
+            if (tab.Owner.activeTab == tab)
+            {
+                tab.Owner.address.Text = TabAddress(tab);
+                if (tab.Owner.refreshFavoritePage != null) tab.Owner.refreshFavoritePage();
+            }
+            tab.Owner.UpdateTabTitle(tab);
+            string page = TabAddress(tab);
+            if (page.Length > 0 && page != tab.GroupPage)
+            {
+                tab.GroupPage = page;
+                if (tab.Group != null) tab.Owner.SaveTabGroups(new[] { tab.Group });
+            }
+        };
+        core.LaunchingExternalUriScheme += (s, e) => {
+            e.Cancel = tab.Owner.activeTab != tab || !e.IsUserInitiated || !IsAppLink(e.Uri);
+        };
+        ulong? imageNavigation = null;
+        core.NavigationStarting += (s, e) => {
+            tab.CredentialVersion++;
+            tab.CredentialToken = null;
+            if (tab.Owner.activeTab == tab) tab.Owner.CloseCredentialChoice();
+            if (tab.Owner.activeTab == tab && e.IsUserInitiated && !e.IsRedirected && IsAppLink(e.Uri)) return;
+            bool markdownPreview = tab.MarkdownNavigationPending &&
+                (e.Uri == "about:blank" || e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase));
+            tab.MarkdownNavigationPending = false;
+            var explicitlyRequested = tab.RequestedLocalPage;
+            tab.RequestedLocalPage = null;
+            Uri local = LocalUri(e.Uri);
+            bool fromLocalPage = IsLocalHtml(LocalUri(core.Source));
+            bool localClick = fromLocalPage && e.IsUserInitiated && !e.IsRedirected;
+            if (tab.Owner.activeTab == tab && (IsLocalPdf(local) || IsLocalImage(local) || IsLocalMarkdown(local)) &&
+                !local.Equals(explicitlyRequested) &&
+                !e.IsRedirected && e.NavigationKind == CoreWebView2NavigationKind.NewDocument &&
+                e.IsUserInitiated && File.Exists(local.LocalPath))
+            {
+                e.Cancel = true;
+                tab.Owner.BeginInvoke((Action)delegate { if (!tab.Owner.IsDisposed) tab.Owner.AddTab(local.AbsoluteUri); });
+                return;
+            }
+            if (localClick && local != null && Directory.Exists(local.LocalPath))
+            {
+                e.Cancel = true;
+                if (tab.Owner.activeTab == tab) tab.Owner.OpenFolder(tab, local.LocalPath);
+                return;
+            }
+            Uri document = DocumentUri(e.Uri);
+            bool requestedFileAllowed = (IsLocalImage(document) || (IsLocalPdf(document) && document.IsUnc)) &&
+                !e.IsRedirected &&
+                (document.Equals(explicitlyRequested) || e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
+                 (e.NavigationKind == CoreWebView2NavigationKind.Reload && document.Equals(tabView.Source)));
+            bool localPageAllowed = (IsLocalHtml(local) || IsLocalPdf(local) || IsLocalImage(local)) && !e.IsRedirected &&
+                (local.Equals(explicitlyRequested) || localClick ||
+                 e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
+                 (e.NavigationKind == CoreWebView2NavigationKind.Reload && local.Equals(tabView.Source)));
+            if (markdownPreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || requestedFileAllowed)
+            {
+                imageNavigation = IsLocalImage(document) ? (ulong?)e.NavigationId : null;
+                tab.Owner.SetTabStatus(tab, "読み込み中…");
+                return;
+            }
+            e.Cancel = true;
+            tab.Owner.SetTabStatus(tab, "このリンクを開けませんでした。フォルダや HTML ファイルの場所を確認してください。");
+        };
+        tabView.KeyDown += (sender, args) => {
+            if (args.KeyData == (Keys.Control | Keys.Shift | Keys.T))
+            {
+                args.SuppressKeyPress = true;
+                tab.Owner.BeginInvoke((Action)tab.Owner.ReopenTab);
+            }
+        };
+        core.NavigationCompleted += (s, e) => {
+            tab.Owner.RestoreSiteZoom(tab);
+            if (e.IsSuccess)
+            {
+                tab.Owner.SetTabStatus(tab, "準備完了");
+                tab.Owner.DetectDocumentIcon(tab);
+                tab.Owner.UpdateTabFavicon(tab);
+                tab.Owner.FillSavedCredential(tab);
+            }
+            else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+            {
+                if (imageNavigation == e.NavigationId)
+                    tab.Owner.ReportImageError(tab, "画像を読み込めませんでした（" + e.WebErrorStatus + "）。");
+                else tab.Owner.SetTabStatus(tab, "ページを読み込めませんでした（" + e.WebErrorStatus + "）");
+            }
+            tab.Owner.UpdateTabTitle(tab);
+            if (e.IsSuccess) tab.Owner.RecordVisit(tab);
+            tab.Owner.UpdateButtons();
+        };
+        core.NewWindowRequested += async (s, e) => {
+            e.Handled = true;
+            if (!e.IsUserInitiated) return;
+            if (IsAppLink(e.Uri) && tab.Owner.activeTab == tab)
+            {
+                e.Handled = false;
+                return;
+            }
+            if (IsWebAddress(e.Uri) || e.Uri == "about:blank")
+            {
+                var deferral = e.GetDeferral();
+                BrowserTab popup = null;
+                Browser opener = tab.Owner;
+                Browser host = opener;
+                bool connected = false;
+                try
+                {
+                    var features = e.WindowFeatures;
+                    if (features.HasSize || features.HasPosition || !features.ShouldDisplayToolbar)
+                    {
+                        host = new Browser("", true);
+                        host.environmentTask = tab.Owner.environmentTask;
+                        var area = Screen.FromControl(opener).WorkingArea;
+                        int width = features.HasSize ? (int)Math.Min(4096u, features.Width) + 90 : 920;
+                        int height = features.HasSize ? (int)Math.Min(4096u, features.Height) + 110 : 720;
+                        host.StartPosition = FormStartPosition.Manual;
+                        host.Size = new Size(Math.Min(area.Width, Math.Max(620,width)),
+                            Math.Min(area.Height, Math.Max(420,height)));
+                        host.Location = new Point(area.Left + (area.Width-host.Width)/2, area.Top + (area.Height-host.Height)/2);
+                        host.Show();
+                        if (!host.compactTabSidebar) host.ToggleTabSidebar();
+                    }
+                    popup = host.CreateTab("", null, true);
+                    if (await host.InitializeTab(popup, "") && !tabView.IsDisposed && !popup.View.IsDisposed)
+                    {
+                        e.NewWindow = popup.View.CoreWebView2;
+                        connected = true;
+                    }
+                }
+                catch (COMException)
+                {
+                    tab.Owner.SetTabStatus(tab, "ログイン用のウィンドウを開けませんでした。");
+                }
+                catch (InvalidOperationException)
+                {
+                    tab.Owner.SetTabStatus(tab, "ポップアップを元のタブに接続できませんでした。");
+                }
+                finally
+                {
+                    try { deferral.Complete(); }
+                    catch (COMException) { tab.Owner.SetTabStatus(tab, "ポップアップの処理を完了できませんでした。"); }
+                    catch (InvalidOperationException) { }
+                    if (!connected && !host.IsDisposed)
+                    {
+                        if (host != opener) host.Close();
+                        else if (popup != null && host.openTabs.Contains(popup)) host.CloseTab(popup);
+                    }
+                }
+            }
+            else if (tab.Owner.activeTab == tab && tab.Owner.OpenPdfFile(e.Uri)) return;
+            else if (tab.Owner.activeTab == tab && IsLocalHtml(LocalUri(core.Source)))
+            {
+                Uri local = LocalUri(e.Uri);
+                if (local != null && Directory.Exists(local.LocalPath))
+                    tab.Owner.OpenFolder(tab, local.LocalPath);
+                else if (IsLocalHtml(local) || IsLocalImage(local) || IsLocalMarkdown(local))
+                    tab.Owner.AddTab(local.AbsoluteUri);
+            }
+        };
+        core.WindowCloseRequested += delegate {
+            if (tab.Owner.IsDisposed || !tab.Owner.IsHandleCreated) return;
+            tab.Owner.BeginInvoke((Action)delegate {
+                if (!tab.Owner.IsDisposed && tab.Owner.openTabs.Contains(tab)) tab.Owner.CloseTab(tab);
+            });
+        };
+    }
+
     async Task<bool> InitializeTab(BrowserTab tab, string initialAddress)
     {
         WebView2 tabView = tab.View;
@@ -217,237 +533,8 @@ sealed partial class Browser : Form
             if (IsDisposed || tabView.IsDisposed) return false;
             tabView.AllowExternalDrop = true;
 
-            var core = tabView.CoreWebView2;
-            core.Settings.IsWebMessageEnabled = true;
-            core.Settings.AreHostObjectsAllowed = false;
-            core.WebMessageReceived += (s, e) => {
-                if (activeTab != tab) return;
-                string target;
-                try { target = e.TryGetWebMessageAsString(); }
-                catch (ArgumentException) { return; }
-                if (target == "simplebrowser:drop")
-                {
-                    if (e.AdditionalObjects == null) return;
-                    foreach (var item in e.AdditionalObjects)
-                    {
-                        var file = item as CoreWebView2File;
-                        Uri dropped = file == null ? null : DocumentUri(file.Path);
-                        if ((IsLocalImage(dropped) || IsLocalMarkdown(dropped)) && File.Exists(dropped.LocalPath))
-                            AddTab(dropped.AbsoluteUri);
-                    }
-                    return;
-                }
-                if (target == "simplebrowser:dismiss-popup")
-                {
-                    CloseToolbarPopup();
-                    return;
-                }
-
-                Uri senderPage;
-                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out senderPage) ||
-                    !senderPage.Equals(tabView.Source)) return;
-                if (target != null && target.StartsWith("simplebrowser:credential:", StringComparison.Ordinal))
-                {
-                    ShowCredentialChoice(tab, target);
-                    return;
-                }
-                if (target == "simplebrowser:toggle-ime" && senderPage.Equals(InputModePage))
-                {
-                    if (tabView.ContainsFocus) ToggleInputMode();
-                    return;
-                }
-                bool localWeb = IsWebAddress(e.Source) && senderPage.IsLoopback;
-                if (!localWeb && !IsLocalHtml(LocalUri(e.Source))) return;
-
-                Uri share = ManualShareUri(target);
-                if (share != null)
-                {
-                    if (IsLocalPdf(share) || IsInternetShortcut(share)) AddTab(share.AbsoluteUri);
-                    else OpenFolder(tab, share.LocalPath, true);
-                    return;
-                }
-                Uri local = localWeb ? LocalUri(target) : null;
-                if (IsLocalHtml(local) &&
-                    (senderPage.AbsolutePath.Equals("/manual2", StringComparison.OrdinalIgnoreCase) ||
-                     senderPage.AbsolutePath.StartsWith("/manual2/", StringComparison.OrdinalIgnoreCase)))
-                {
-                    Navigate(tab, local.AbsoluteUri, false);
-                    return;
-                }
-                if (local == null || !Directory.Exists(local.LocalPath))
-                {
-                    SetTabStatus(tab, "リンク先のフォルダを開けませんでした。");
-                    return;
-                }
-
-                OpenFolder(tab, local.LocalPath);
-            };
-            core.FrameCreated += (s, e) => {
-                e.Frame.WebMessageReceived += (frame, message) => {
-                    if (activeTab != tab || (activePopup == null && !toolbarMenu.Visible)) return;
-                    try
-                    {
-                        if (message.TryGetWebMessageAsString() == "simplebrowser:dismiss-popup")
-                            CloseToolbarPopup();
-                    }
-                    catch (ArgumentException) { }
-                };
-            };
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(PageInteractions);
-            if (string.IsNullOrWhiteSpace(initialAddress) && core.Source == "about:blank")
-                await core.ExecuteScriptAsync(PageInteractions);
+            await BindTabEvents(tab, initialAddress);
             if (IsDisposed || tabView.IsDisposed) return false;
-            core.HistoryChanged += delegate { UpdateButtons(); };
-            core.DocumentTitleChanged += delegate { UpdateTabTitle(tab); };
-            core.FaviconChanged += delegate { UpdateTabFavicon(tab); };
-            tabView.ZoomFactorChanged += delegate {
-                if (tab == activeTab && tab.FixedZoom > 0 &&
-                    (ModifierKeys & Keys.Control) != 0 &&
-                    Math.Abs(tabView.ZoomFactor - tab.FixedZoom) > 0.0001)
-                    SaveSiteZoom(tab.ZoomOrigin, tabView.ZoomFactor);
-                ApplyFixedZoom(tab);
-                if (tab == activeTab) UpdateZoomDisplay();
-            };
-            core.SourceChanged += delegate {
-                RestoreSiteZoom(tab);
-                if (core.Source != "about:blank" && !core.Source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
-                    tab.MarkdownPage = null;
-                if (activeTab == tab)
-                {
-                    address.Text = TabAddress(tab);
-                    if (refreshFavoritePage != null) refreshFavoritePage();
-                }
-                UpdateTabTitle(tab);
-                string page = TabAddress(tab);
-                if (page.Length > 0 && page != tab.GroupPage)
-                {
-                    tab.GroupPage = page;
-                    if (tab.Group != null) SaveTabGroups(new[] { tab.Group });
-                }
-            };
-            core.LaunchingExternalUriScheme += (s, e) => {
-                e.Cancel = activeTab != tab || !e.IsUserInitiated || !IsAppLink(e.Uri);
-            };
-            core.NavigationStarting += (s, e) => {
-                tab.CredentialVersion++;
-                tab.CredentialToken = null;
-                if (activeTab == tab) CloseCredentialChoice();
-                if (activeTab == tab && e.IsUserInitiated && !e.IsRedirected && IsAppLink(e.Uri)) return;
-                bool markdownPreview = tab.MarkdownNavigationPending &&
-                    (e.Uri == "about:blank" || e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase));
-                tab.MarkdownNavigationPending = false;
-                var explicitlyRequested = tab.RequestedLocalPage;
-                tab.RequestedLocalPage = null;
-                Uri local = LocalUri(e.Uri);
-                bool fromLocalPage = IsLocalHtml(LocalUri(core.Source));
-                bool localClick = fromLocalPage && e.IsUserInitiated && !e.IsRedirected;
-                if (activeTab == tab && (IsLocalPdf(local) || IsLocalImage(local) || IsLocalMarkdown(local)) &&
-                    !local.Equals(explicitlyRequested) &&
-                    !e.IsRedirected && e.NavigationKind == CoreWebView2NavigationKind.NewDocument &&
-                    e.IsUserInitiated && File.Exists(local.LocalPath))
-                {
-                    e.Cancel = true;
-                    BeginInvoke((Action)delegate { if (!IsDisposed) AddTab(local.AbsoluteUri); });
-                    return;
-                }
-                if (localClick && local != null && Directory.Exists(local.LocalPath))
-                {
-                    e.Cancel = true;
-                    if (activeTab == tab) OpenFolder(tab, local.LocalPath);
-                    return;
-                }
-                Uri document = DocumentUri(e.Uri);
-                bool uncPdfAllowed = IsLocalPdf(document) && document.IsUnc && !e.IsRedirected &&
-                    (document.Equals(explicitlyRequested) || e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
-                     (e.NavigationKind == CoreWebView2NavigationKind.Reload && document.Equals(tabView.Source)));
-                bool localPageAllowed = (IsLocalHtml(local) || IsLocalPdf(local) || IsLocalImage(local)) && !e.IsRedirected &&
-                    (local.Equals(explicitlyRequested) || localClick ||
-                     e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
-                     (e.NavigationKind == CoreWebView2NavigationKind.Reload && local.Equals(tabView.Source)));
-                if (markdownPreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || uncPdfAllowed)
-                {
-                    SetTabStatus(tab, "読み込み中…");
-                    return;
-                }
-                e.Cancel = true;
-                SetTabStatus(tab, "このリンクを開けませんでした。フォルダや HTML ファイルの場所を確認してください。");
-            };
-            tabView.KeyDown += (sender, args) => {
-                if (args.KeyData == (Keys.Control | Keys.Shift | Keys.T))
-                {
-                    args.SuppressKeyPress = true;
-                    BeginInvoke((Action)ReopenTab);
-                }
-            };
-            core.NavigationCompleted += (s, e) => {
-                RestoreSiteZoom(tab);
-                if (e.IsSuccess)
-                {
-                    SetTabStatus(tab, "準備完了");
-                    DetectDocumentIcon(tab);
-                    FillSavedCredential(tab);
-                }
-                else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    SetTabStatus(tab, "ページを読み込めませんでした（" + e.WebErrorStatus + "）");
-                UpdateTabTitle(tab);
-                if (e.IsSuccess) RecordVisit(tab);
-                UpdateButtons();
-            };
-            core.NewWindowRequested += async (s, e) => {
-                e.Handled = true;
-                if (!e.IsUserInitiated) return;
-                if (IsAppLink(e.Uri) && activeTab == tab)
-                {
-                    e.Handled = false;
-                    return;
-                }
-                if (IsWebAddress(e.Uri) || e.Uri == "about:blank")
-                {
-                    var deferral = e.GetDeferral();
-                    BrowserTab popup = null;
-                    bool connected = false;
-                    try
-                    {
-                        popup = CreateTab("", null, true);
-                        if (await InitializeTab(popup, "") && !tabView.IsDisposed)
-                        {
-                            e.NewWindow = popup.View.CoreWebView2;
-                            connected = true;
-                        }
-                    }
-                    catch (COMException)
-                    {
-                        SetTabStatus(tab, "ログイン用のウィンドウを開けませんでした。");
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        SetTabStatus(tab, "ポップアップを元のタブに接続できませんでした。");
-                    }
-                    finally
-                    {
-                        try { deferral.Complete(); }
-                        catch (COMException) { SetTabStatus(tab, "ポップアップの処理を完了できませんでした。"); }
-                        catch (InvalidOperationException) { }
-                        if (!connected && !IsDisposed && popup != null && openTabs.Contains(popup))
-                            CloseTab(popup);
-                    }
-                }
-                else if (activeTab == tab && OpenPdfFile(e.Uri)) return;
-                else if (activeTab == tab && IsLocalHtml(LocalUri(core.Source)))
-                {
-                    Uri local = LocalUri(e.Uri);
-                    if (local != null && Directory.Exists(local.LocalPath))
-                        OpenFolder(tab, local.LocalPath);
-                    else if (IsLocalHtml(local) || IsLocalImage(local) || IsLocalMarkdown(local))
-                        AddTab(local.AbsoluteUri);
-                }
-            };
-            core.WindowCloseRequested += delegate {
-                if (IsDisposed || !IsHandleCreated) return;
-                BeginInvoke((Action)delegate {
-                    if (!IsDisposed && openTabs.Contains(tab)) CloseTab(tab);
-                });
-            };
             tab.Ready = true;
             SetTabStatus(tab, "URL、検索語、またはファイルのパスを入力してください。");
             if (activeTab == tab)
@@ -573,8 +660,13 @@ sealed partial class Browser : Form
         Uri local = LocalUri(value);
         if (local != null) return local;
         Uri remote;
-        return Uri.TryCreate(value, UriKind.Absolute, out remote) && remote.IsFile && remote.IsUnc &&
-            remote.Segments.Length >= 3 && (IsLocalPdf(remote) || IsInternetShortcut(remote)) ? remote : null;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out remote) || !remote.IsFile) return null;
+        if (remote.IsUnc)
+            return remote.Segments.Length >= 3 && (IsLocalPdf(remote) || IsInternetShortcut(remote) ||
+                IsLocalImage(remote)) ? remote : null;
+        // LocalUri excludes mapped network drives. Only images can use this fallback.
+        return remote.Host.Length == 0 && Regex.IsMatch(remote.LocalPath, @"^[a-z]:[\\/]", RegexOptions.IgnoreCase) &&
+            IsLocalImage(remote) ? remote : null;
     }
 
     static string ReadInternetShortcut(string path)
@@ -648,13 +740,15 @@ sealed partial class Browser : Form
                 tab.RequestedLocalPage = local;
                 tab.View.CoreWebView2.Navigate(local.AbsoluteUri);
             }
+            else if (IsLocalImage(local))
+                ReportImageError(tab, "画像ファイルを確認できませんでした。保存場所、共有先への接続、読み取り権限を確認してください。");
             else
                 SetTabStatus(tab, "既存の HTML、PDF、画像、または Markdown ファイルを指定してください。");
             return;
         }
         if (input.TrimStart().StartsWith(@"\\", StringComparison.Ordinal))
         {
-            SetTabStatus(tab, "PDF または Web ショートカットの共有パスを指定してください。");
+            SetTabStatus(tab, "PDF、画像、または Web ショートカットの共有パスを指定してください。");
             return;
         }
         bool isSearch;

@@ -13,6 +13,7 @@ sealed partial class Browser
 {
     sealed class BrowserTab
     {
+        public Browser Owner;
         public readonly WebView2 View = new WebView2 { Dock = DockStyle.Fill, Visible = false };
         public Uri RequestedLocalPage;
         public Uri MarkdownPage;
@@ -48,7 +49,7 @@ sealed partial class Browser
         protected override void WndProc(ref Message message)
         {
             const int LeftButtonDown = 0x0201;
-            if (message.Msg == LeftButtonDown && HandleLeftPress != null)
+            if ((message.Msg == LeftButtonDown || message.Msg == 0x0203) && HandleLeftPress != null)
             {
                 long position = message.LParam.ToInt64();
                 var point = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
@@ -66,8 +67,8 @@ sealed partial class Browser
     const int CompactTabWidth = 48;
     const int ExpandedTabMinimum = 125;
     const int DefaultTabWidth = 210;
-    const int DefaultTabRowHeight = 36;
-    readonly Font tabTitleFont = new Font("Meiryo UI", 10.00f);
+    const int DefaultTabRowHeight = 33;
+    readonly Font tabTitleFont = new Font("Meiryo UI", 9.75f);
     float tabScale = 1f;
     int expandedTabWidth = DefaultTabWidth;
     bool compactTabSidebar;
@@ -172,7 +173,7 @@ sealed partial class Browser
         add.Padding = new Padding(7, 0, 0, 0);
         add.Margin = new Padding(7, 4, 7, 4);
         add.ForeColor = TabInk;
-        add.Click += delegate { AddTab(""); };
+        add.Click += delegate { AddTab("", appendAtEnd: true); };
         side.Controls.Add(header, 0, 0);
         side.Controls.Add(tabList, 0, 1);
         side.Controls.Add(add, 0, 2);
@@ -211,6 +212,9 @@ sealed partial class Browser
             }
             rangeAnchor = (BrowserTab)tabList.Items[index];
             selectedTabRange.Clear();
+            // Select on press, before native list tracking can lose the mouse-up.
+            if (tabList.SelectedIndex != index) tabList.SelectedIndex = index;
+            else ActivateTab(rangeAnchor);
             tabList.Invalidate();
             return false;
         };
@@ -261,13 +265,30 @@ sealed partial class Browser
             var origin = new Rectangle(tabPress.X - threshold.Width / 2,
                 tabPress.Y - threshold.Height / 2, threshold.Width, threshold.Height);
             if (origin.Contains(args.Location)) return;
-            try { tabList.DoDragDrop(draggedTab, DragDropEffects.Move); }
+            var moving = draggedTab;
+            Point? release = null;
+            QueryContinueDragEventHandler checkRelease = (source, drag) => {
+                if (drag.EscapePressed || (drag.KeyState & 0x12) != 0)
+                {
+                    drag.Action = DragAction.Cancel;
+                    return;
+                }
+                if ((drag.KeyState & 1) == 0 && !Bounds.Contains(Cursor.Position))
+                {
+                    release = Cursor.Position;
+                    drag.Action = DragAction.Cancel;
+                }
+            };
+            tabList.QueryContinueDrag += checkRelease;
+            try { tabList.DoDragDrop(moving, DragDropEffects.Move); }
             finally
             {
+                tabList.QueryContinueDrag -= checkRelease;
                 draggedTab = null;
                 scroll.Stop();
                 ShowTabDropTarget(-1);
             }
+            if (release.HasValue && !IsDisposed) DetachTab(moving, release.Value);
         };
         DragEventHandler updateDropTarget = (sender, args) => {
             if (draggedTab == null || !args.Data.GetDataPresent(typeof(BrowserTab))) return;
@@ -441,9 +462,17 @@ sealed partial class Browser
         {
             if (icon == null)
             {
-                args.Graphics.DrawRectangle(pen, iconX + 1, iconY + 1, TabPixel(13), TabPixel(13));
-                int lineY = iconY + TabPixel(5);
-                args.Graphics.DrawLine(pen, iconX + 1, lineY, iconX + TabPixel(14), lineY);
+                using (var globe = new Pen(TabInk, Math.Max(1f, tabScale)))
+                {
+                    float radius = iconSize * .43f, cx = iconX + iconSize / 2f, cy = iconY + iconSize / 2f;
+                    args.Graphics.DrawEllipse(globe, cx-radius, cy-radius, radius*2, radius*2);
+                    args.Graphics.DrawEllipse(globe, cx-radius*.43f, cy-radius, radius*.86f, radius*2);
+                    foreach (int direction in new[] { -1, 1 })
+                    {
+                        float y = cy + direction * radius * .33f;
+                        args.Graphics.DrawLine(globe, cx-radius*.94f, y, cx+radius*.94f, y);
+                    }
+                }
             }
             if (!compactTabSidebar)
             {
@@ -509,31 +538,45 @@ sealed partial class Browser
         }
     }
 
-    async void AddTab(string initialPage, BrowserTabGroup group = null, bool activate = true)
+    async void AddTab(string initialPage, BrowserTabGroup group = null, bool activate = true, bool appendAtEnd = false)
     {
-        await InitializeTab(CreateTab(initialPage, group, activate), initialPage);
+        await InitializeTab(CreateTab(initialPage, group, activate, appendAtEnd), initialPage);
     }
 
-    BrowserTab CreateTab(string initialPage, BrowserTabGroup group, bool activate)
+    BrowserTab CreateTab(string initialPage, BrowserTabGroup group, bool activate, bool appendAtEnd = false)
     {
-        var tab = new BrowserTab { Group = group, GroupPage = initialPage ?? "" };
+        var anchor = activate && !appendAtEnd ? activeTab : null;
+        if (anchor != null && group == null && anchor.Group != null && !anchor.Group.IsCollapsed)
+            group = anchor.Group;
+        var tab = new BrowserTab { Owner = this, Group = group, GroupPage = initialPage ?? "" };
         tab.View.Disposed += delegate { if (tab.Favicon != null) tab.Favicon.Dispose(); };
         pageHost.Controls.Add(tab.View);
-        openTabs.Add(tab);
+        int index = anchor == null ? -1 : openTabs.IndexOf(anchor);
+        if (index < 0) openTabs.Add(tab);
+        else openTabs.Insert(index + 1, tab);
         RebuildTabList();
-        if (activate) tabList.SelectedItem = tab;
+        if (activate)
+        {
+            tabList.SelectedItem = tab;
+            if (tab.Group != null && tab.GroupPage.Length > 0) SaveTabGroups(new[] { tab.Group });
+        }
         return tab;
     }
 
     void ActivateTab(BrowserTab tab)
     {
-        if (activeTab == tab) return;
+        if (tab.View.IsDisposed || !openTabs.Contains(tab)) return;
         CloseCredentialChoice();
-        if (activeTab != null) activeTab.View.Hide();
+        if (activeTab != null && activeTab != tab) activeTab.View.Hide();
         activeTab = tab;
-        tab.View.Show();
         tab.View.BringToFront();
-        if (tab.Ready) tab.View.Focus();
+        tab.View.Show();
+        if (tab.Ready && IsHandleCreated) BeginInvoke((Action)delegate {
+            if (activeTab != tab || tab.View.IsDisposed || IsDisposed) return;
+            tab.View.BringToFront();
+            tab.View.Invalidate();
+            if (tabList.ContainsFocus || pageHost.ContainsFocus || ActiveControl == null) tab.View.Focus();
+        });
         address.Text = TabAddress(tab);
         status.Text = tab.Status;
         UpdateTabTitle(tab);
@@ -558,19 +601,62 @@ sealed partial class Browser
 
     void CloseTab(BrowserTab closing)
     {
+        if (popupWindow && openTabs.Count == 1) { Close(); return; }
         string url = closing.Ready ? TabAddress(closing) : closing.GroupPage;
         if (IsPageUrl(url))
         {
             closedTabs.Insert(0, url);
             if (closedTabs.Count > 30) closedTabs.RemoveAt(30);
         }
+        RemoveTab(closing, true);
+    }
+
+    void DetachTab(BrowserTab tab, Point drop)
+    {
+        if (IsDisposed || openTabs.Count < 2 || !openTabs.Contains(tab) || tab.View.IsDisposed) return;
+        if (!tab.Ready)
+        {
+            SetTabStatus(tab, "タブの起動が完了してから、もう一度ドラッグしてください。");
+            return;
+        }
+        var area = Screen.FromPoint(drop).WorkingArea;
+        var host = new Browser("", true) { StartPosition = FormStartPosition.Manual };
+        host.environmentTask = environmentTask;
+        host.Size = new Size(Math.Min(Width, area.Width * 4 / 5), Math.Min(Height, area.Height * 4 / 5));
+        host.Location = new Point(Math.Max(area.Left, Math.Min(drop.X - host.Width / 3, area.Right - host.Width)),
+            Math.Max(area.Top, Math.Min(drop.Y - 20, area.Bottom - host.Height)));
+        CloseCredentialChoice();
+        host.Show();
+        tab.View.Hide();
+        tab.Owner = host;
+        try { host.pageHost.Controls.Add(tab.View); }
+        catch (Exception error)
+        {
+            tab.Owner = this;
+            pageHost.Controls.Add(tab.View);
+            if (tab == activeTab) ActivateTab(tab);
+            host.Close();
+            MessageBox.Show(this, error.Message, "タブを移動できませんでした");
+            return;
+        }
+        RemoveTab(tab, false);
+        tab.Group = null;
+        host.openTabs.Add(tab);
+        host.RebuildTabList();
+        host.tabList.SelectedItem = tab;
+        host.Activate();
+        tab.View.Focus();
+    }
+
+    void RemoveTab(BrowserTab closing, bool disposeView)
+    {
         int index = tabList.Items.IndexOf(closing);
         bool wasActive = activeTab == closing;
         if (wasActive) activeTab = null;
         openTabs.Remove(closing);
         selectedTabRange.Remove(closing);
         if (rangeAnchor == closing) rangeAnchor = null;
-        closing.View.Dispose();
+        if (disposeView) closing.View.Dispose();
         RebuildTabList();
         if (wasActive)
         {
@@ -612,6 +698,11 @@ sealed partial class Browser
             return;
         }
         var tab = (BrowserTab)tabList.Items[index];
+        var detach = tabGroupMenu.Items.Add("別のウィンドウに移動", null, delegate {
+            DetachTab(tab, tabList.PointToScreen(point));
+        });
+        detach.Enabled = tab.Ready && openTabs.Count > 1;
+        tabGroupMenu.Items.Add(new ToolStripSeparator());
         var targets = selectedTabRange.Contains(tab) ? selectedTabRange.ToArray() : new[] { tab };
         tabGroupMenu.Items.Add("新しいグループに追加", null, delegate {
             var known = ReadBrowserData().TabGroups;
@@ -630,7 +721,7 @@ sealed partial class Browser
         var input = new TextBox { Text = group.Name, AccessibleName = "グループ名", MaxLength = 120 };
         input.SetBounds(12, 15, 247, 28);
         var save = new NeutralButton { Text = "保存" };
-        save.SetBounds(269, 12, 84, 36);
+        save.SetBounds(269, 12, 84, 33);
         var feedback = new Label { Location = new Point(12, 56), Size = new Size(341, 44) };
         save.Click += delegate {
             string name = input.Text.Trim();

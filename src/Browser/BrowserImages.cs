@@ -18,6 +18,16 @@ sealed partial class Browser
             Array.IndexOf(ImageTypes, Path.GetExtension(uri.LocalPath).ToLowerInvariant()) >= 0;
     }
 
+    void ReportImageError(BrowserTab tab, string message)
+    {
+        SetTabStatus(tab, message);
+        if (activeTab != tab || IsDisposed || !IsHandleCreated) return;
+        BeginInvoke((Action)delegate {
+            if (!IsDisposed && activeTab == tab && tab.Status == message)
+                MessageBox.Show(this, message, "画像を開けません", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        });
+    }
+
     void RegisterImageViewer()
     {
         try

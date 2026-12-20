@@ -57,6 +57,81 @@ function relative(path) {
   const prefix=root.endsWith('\\') ? root : root+'\\';
   return path && path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
+const menu=$('fileMenu'), dialog=$('nameDialog'), input=$('itemName');
+function hideMenu(){menu.hidden=true;}
+function showMenu(e,parent=0,entry=null){
+  e.preventDefault();e.stopPropagation();
+  if(pending||closing)return;
+  const target=entry?.folder?entry.id:parent;
+  $('createFile').onclick=()=>askName(target,null);
+  $('renameItem').hidden=!entry;
+  $('renameItem').onclick=()=>askName(parent,entry);
+  menu.hidden=false;
+  menu.style.left=Math.min(e.clientX,innerWidth-menu.offsetWidth-4)+'px';
+  menu.style.top=Math.min(e.clientY,innerHeight-menu.offsetHeight-4)+'px';
+  $('createFile').focus({preventScroll:true});
+}
+$('tree').oncontextmenu=$('root').oncontextmenu=e=>showMenu(e);
+document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))hideMenu();},true);
+window.addEventListener('blur',hideMenu);
+$('tree').addEventListener('scroll',hideMenu);
+$('cancelName').onclick=()=>dialog.close();
+input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('acceptName').click();};
+function askName(parent,entry){
+  hideMenu();
+  $('nameLabel').textContent=entry?'名前を変更':'新規ファイルを作成';
+  $('acceptName').textContent=entry?'変更':'作成';
+  input.value=entry?.name||'';
+  input.placeholder='ファイル名（例：index.html）';
+  dialog.showModal();
+  input.focus();
+  const dot=input.value.lastIndexOf('.');
+  input.setSelectionRange(0,!entry?.folder&&dot>0?dot:input.value.length);
+  $('acceptName').onclick=async()=>{
+    const name=input.value;
+    if(!name.trim()){input.focus();return;}
+    dialog.close();
+    if(entry&&name===entry.name)return;
+    const reply=await request(entry?'rename':'create',{id:entry?entry.id:parent,name});
+    if(reply.action==='created'){
+      if(parent)expanded.add(parent);
+      post('tree',{id:0});
+    }else if(reply.action==='renamed'){
+      for(const [id,path] of Object.entries(reply.changes))updatePath(docs.get(Number(id)),path);
+      select(active);
+      post('tree',{id:0});
+      status('名前を変更しました   '+name);
+    }else if(reply.action==='cancel'){
+      dialog.showModal();input.focus();input.select();
+    }
+  };
+}
+function updatePath(d,path){
+  d.path=path;d.name=fileName(path);
+  d.title.textContent=d.name;d.tab.title=path;
+  d.tab.firstChild.replaceWith(badge(d.name));
+  d.session.setMode('ace/mode/'+mode(d.name));
+}
+async function switchFolder(){
+  hideMenu();
+  if(pending||closing)return;
+  closing=true;
+  try{
+    if((await request('pickFolder')).action!=='picked')return;
+    for(const d of docs.values())if(!await canClose(d))return;
+    await request('switchFolder');
+  }finally{closing=false;}
+}
+$('switch').onclick=$('chooseFolder').onclick=switchFolder;
+function initFolder(m){
+  hideMenu();
+  if(docs.size)editor.setSession(ace.createEditSession(''));
+  for(const d of docs.values()){d.tab.remove();d.session.destroy();}
+  docs.clear();expanded.clear();folders.clear();folders.set(0,$('tree'));
+  $('tree').replaceChildren();untitled=0;
+  root=m.root;$('rootName').textContent=m.name;$('root').title=root;
+  select(null);complete(m);
+}
 function tree(msg) {
   const parent=folders.get(msg.id);
   if(!parent || !parent.isConnected)return;
@@ -65,6 +140,7 @@ function tree(msg) {
   for(const entry of msg.entries) {
     const button=el('button','row');
     button.title=entry.name;
+    button.oncontextmenu=e=>showMenu(e,msg.id,entry);
     const arrow=el('span','chevron',entry.folder?'›':'');
     button.append(arrow,entry.folder?icon('folder'):badge(entry.name),el('span','truncate',entry.name));
     parent.append(button);
@@ -72,6 +148,7 @@ function tree(msg) {
       const children=el('div','children');
       children.style.marginLeft='14px';
       children.hidden=true;
+      children.oncontextmenu=e=>showMenu(e,entry.id);
       parent.append(children);
       folders.set(entry.id,children);
       button.onclick=()=>{
@@ -166,10 +243,7 @@ async function save(d=active,saveAs=false){
   const r=await request('save',{id:d.id,saveAs,text:d.session.getValue()});
   if(r.action!=='saved'){editor.focus();return false;}
   if(d.path!==r.path){
-    d.path=r.path;d.name=fileName(r.path);
-    d.title.textContent=d.name;d.tab.title=d.path;
-    d.tab.firstChild.replaceWith(badge(d.name));
-    d.session.setMode('ace/mode/'+mode(d.name));
+    updatePath(d,r.path);
     post('tree',{id:0});
   }
   d.dirty=false;mark(d);select(active);
@@ -229,12 +303,13 @@ grip.onpointermove=e=>{
   editor.resize();
 };
 window.addEventListener('keydown',e=>{
-  if(pending||e.isComposing)return;
+  if(pending||e.isComposing||dialog.open)return;
+  if(e.key==='Escape')hideMenu();
   if(e.key==='F5'){e.preventDefault();post('tree',{id:0});return;}
   const key=e.key.toLowerCase();
   let command;
   if(e.ctrlKey){
-    command=({n:'new',s:e.shiftKey?'as':e.altKey?'all':'save',f:'find',h:'replace',w:'close',tab:'cycle'})[key];
+    command=({o:'switch',n:'new',s:e.shiftKey?'as':e.altKey?'all':'save',f:'find',h:'replace',w:'close',tab:'cycle'})[key];
   }else if(e.altKey && key==='z')command='wrap';
   if(!command)return;
   e.preventDefault();e.stopPropagation();
@@ -247,11 +322,11 @@ window.addEventListener('keydown',e=>{
 chrome.webview.addEventListener('message',e=>{
   const m=e.data;
   switch(m.action){
-    case 'init': root=m.root;$('rootName').textContent=m.name;$('root').title=root;select(null);break;
+    case 'init': initFolder(m);break;
     case 'tree': tree(m);break;
     case 'open': openDoc(m);break;
     case 'select': select(docs.get(m.id));break;
-    case 'saved':case 'answer':case 'cancel':complete(m);break;
+    case 'created':case 'renamed':case 'picked':case 'saved':case 'answer':case 'cancel':complete(m);break;
     case 'exit':exit();break;
   }
 });

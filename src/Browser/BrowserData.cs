@@ -90,6 +90,7 @@ public sealed class BrowserVisit
 
 public sealed class BrowserCredential
 {
+    public bool AllowHttpAutofill { get; set; }
     public string Origin { get; set; }
     public string EncryptedValue { get; set; }
 }

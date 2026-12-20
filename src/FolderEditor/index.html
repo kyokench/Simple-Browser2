@@ -59,6 +59,17 @@ footer{background:#202a3b;color:#b8c9dc;gap:19px;padding:0 15px;font-size:12px}
 [hidden]{display:none!important}
 ::-webkit-scrollbar{width:10px;height:6px}::-webkit-scrollbar-thumb{background:#394458;border-radius:6px}
 @media(max-width:930px){.brand span,header button>span{display:none}header{gap:6px}}
+#fileMenu,dialog{background:#202a3a;color:#edf3ff;border:1px solid #41516b;border-radius:8px;padding:5px;box-shadow:0 10px 34px #0007}
+#fileMenu{position:fixed;z-index:100;width:202px}
+#fileMenu button{display:flex;width:100%;padding:9px 12px}
+#fileMenu button:hover{background:#34506a}
+#switch{color:var(--accent);padding:5px}
+dialog{width:min(420px,90vw);padding:20px}
+dialog::backdrop{background:#05091199}
+dialog label{display:block;font-weight:600;font-size:15px}
+dialog input{display:block;margin:15px 0;width:100%;padding:9px;font:inherit;background:var(--side);color:white;border:1px solid var(--accent);border-radius:4px}
+dialog div{display:flex;justify-content:flex-end;gap:8px}
+#acceptName{background:var(--accent);color:#102b29;padding:7px 18px}
 </style></head>
 <body>
 <header>
@@ -74,7 +85,7 @@ footer{background:#202a3b;color:#b8c9dc;gap:19px;padding:0 15px;font-size:12px}
 <button id="wrap" title="折り返し  Alt+Z"><i data-icon="wrap"></i><span>折り返し</span></button>
 </header>
 <main>
-<aside><div class="head">ファイル<div class="spacer"></div><button id="refresh" title="一覧を更新"><i data-icon="refresh"></i></button></div>
+<aside><div class="head"><button id="switch" title="別のフォルダを開く  Ctrl+O"><i data-icon="folder"></i>フォルダを開く</button><div class="spacer"></div><button id="refresh" title="一覧を更新"><i data-icon="refresh"></i></button></div>
 <div id="root"><i data-icon="folder"></i><div class="truncate" id="rootName"></div></div><div id="tree"></div></aside>
 <div id="resize"></div>
 <section><div id="tabs"></div><div id="crumb"><i data-icon="folder"></i><span id="path" class="truncate"></span></div>
@@ -84,5 +95,13 @@ footer{background:#202a3b;color:#b8c9dc;gap:19px;padding:0 15px;font-size:12px}
 <button id="start"><i data-icon="new"></i>新規ファイル <kbd>Ctrl+N</kbd></button></div>
 </div></section></main>
 <footer><span id="message" class="truncate">準備中…</span><span class="spacer"></span><span id="position"></span><span id="encoding"></span><span id="eol"></span><span id="language"></span></footer>
+<div id="fileMenu" hidden>
+<button id="createFile"><i data-icon="new"></i>新規ファイルを作成…</button>
+<button id="renameItem">名前を変更…</button>
+<button id="chooseFolder"><i data-icon="folder"></i>別のフォルダを開く…</button>
+</div>
+<dialog id="nameDialog"><label for="itemName" id="nameLabel"></label>
+<input id="itemName" autocomplete="off" spellcheck="false" maxlength="255">
+<div><button id="cancelName">キャンセル</button><button id="acceptName">作成</button></div></dialog>
 <script src="ace.js"></script><script src="editor.js"></script>
 </body></html>
