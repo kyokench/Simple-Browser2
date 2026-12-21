@@ -41,7 +41,7 @@ sealed partial class Browser
         void SetOptions(uint options);
         void GetOptions(out uint options);
         void SetDefaultFolder();
-        void SetFolder();
+        void SetFolder(IFolderItem folder);
         void GetFolder();
         void GetCurrentSelection();
         void SetFileName();
@@ -60,7 +60,10 @@ sealed partial class Browser
         void GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string path);
     }
 
-    static string PickFolder(IntPtr owner, string title, string ok)
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid, out IFolderItem item);
+
+    static string PickFolder(IntPtr owner, string title, string ok, string initial = null)
     {
         const uint PickFolders = 0x20, ForceFileSystem = 0x40, PathMustExist = 0x800, FileSystemPath = 0x80058000;
         var clsid = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
@@ -71,6 +74,16 @@ sealed partial class Browser
             uint flags;
             dialog.GetOptions(out flags);
             dialog.SetOptions(flags | PickFolders | ForceFileSystem | PathMustExist);
+            if (initial != null && Directory.Exists(initial))
+            {
+                Guid iid = typeof(IFolderItem).GUID;
+                IFolderItem start;
+                if (SHCreateItemFromParsingName(initial, IntPtr.Zero, ref iid, out start) == 0)
+                {
+                    try { dialog.SetFolder(start); }
+                    finally { Marshal.ReleaseComObject(start); }
+                }
+            }
             dialog.SetTitle(title);
             dialog.SetFileNameLabel("フォルダのパス");
             dialog.SetOkButtonLabel(ok);
@@ -334,6 +347,61 @@ sealed partial class Browser
             if (FileSaved != null) FileSaved(path);
         }
 
+        static System.Diagnostics.ProcessStartInfo RunCommand(string path)
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            var start = new System.Diagnostics.ProcessStartInfo {
+                WorkingDirectory = Path.GetDirectoryName(path), UseShellExecute = false
+            };
+            if (ext == ".htm" || ext == ".html")
+            {
+                start.FileName = Application.ExecutablePath;
+                start.Arguments = "\"" + path + "\"";
+                return start;
+            }
+            start.FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            start.Arguments = "-NoProfile -NoExit -File \"" + path + "\"";
+            if (ext == ".ps1") return start;
+            if (ext == ".bat" || ext == ".cmd")
+            {
+                start.FileName = Path.Combine(Environment.SystemDirectory,"cmd.exe");
+                start.Arguments = "/d /v:off /k \"\"%SB_RUN_FILE%\"\"";
+                start.EnvironmentVariables["SB_RUN_FILE"] = path;
+                return start;
+            }
+            string[] engines = ext == ".py" ? new[] {"py.exe","python.exe"} :
+                ext == ".js" || ext == ".mjs" || ext == ".cjs" ? new[] {"node.exe"} : null;
+            if (engines == null) throw new IOException("実行できるのは PowerShell、Python、JavaScript（Node.js）、バッチ、HTML です。");
+            foreach (string engine in engines)
+            foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                string folder = dir.Trim().Trim('"');
+                if (!Path.IsPathRooted(folder)) continue;
+                string exe = Path.Combine(folder,engine);
+                if (!File.Exists(exe)) continue;
+                start.EnvironmentVariables["SB_ENGINE"] = exe;
+                start.EnvironmentVariables["SB_RUN_FILE"] = path;
+                start.Arguments = "-NoProfile -NoExit -Command \"& $env:SB_ENGINE $env:SB_RUN_FILE\"";
+                return start;
+            }
+            throw new IOException((ext == ".py" ? "Python" : "Node.js") + " が見つかりません。インストールと PATH を確認してください。");
+        }
+
+        void RunDocument(int id)
+        {
+            var doc = documents[id];
+            if (doc.Path == null) throw new IOException("先に保存してください。");
+            var start = RunCommand(doc.Path);
+            if (MessageBox.Show(this, "次のファイルを実行しますか？\n\n" + doc.Path +
+                "\n\n信頼できる内容の場合のみ実行してください。", "実行の確認",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            { Send(new { action = "cancel" }); return; }
+            if (new FileInfo(doc.Path).Length > Limit || !File.ReadAllBytes(doc.Path).SequenceEqual(doc.Bytes))
+                throw new IOException("開いた後にファイルが変更されました。開き直してから実行してください。");
+            using (System.Diagnostics.Process.Start(start)) { }
+            Send(new { action = "launched" });
+        }
+
         void Dispatch(string request)
         {
             try
@@ -360,6 +428,7 @@ sealed partial class Browser
                     case "switchFolder": SwitchFolder(); break;
                     case "open": OpenDocument(items[id]); break;
                     case "new": OpenDocument(null); break;
+                    case "run": RunDocument(id); break;
                     case "save": SaveDocument(id,(string)msg["text"],(bool)msg["saveAs"]); break;
                     case "confirm":
                         var answer = MessageBox.Show(this, (string)msg["name"] + " の変更を保存しますか？",

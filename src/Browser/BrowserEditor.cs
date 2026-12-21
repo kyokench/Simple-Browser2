@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -26,8 +26,8 @@ sealed partial class Browser
     string EditableFile()
     {
         if (!ready) return null;
-        Uri file = LocalUri(TabAddress(activeTab));
-        return IsLocalHtml(file) || IsLocalMarkdown(file) ? file.LocalPath : null;
+        Uri file = DocumentUri(TabAddress(activeTab));
+        return IsLocalHtml(file) || IsPreviewFile(file) ? file.LocalPath : null;
     }
 
     void OpenFileForEditing()

@@ -289,6 +289,8 @@ sealed partial class Browser
             view.Focus();
             view.CoreWebView2.OpenDefaultDownloadDialog();
         });
+        var downloadFolder = menu.Items.Add("ダウンロード先を指定…", null, delegate { ChooseDownloadFolder(); });
+        menu.Opening += delegate { downloadFolder.Enabled = ready; };
         menu.Items.Add("ID・パスワード", null, delegate { ShowCredentials(); });
         menu.Items.Add("ホームの設定", null, delegate { ShowHomeSettings(); });
         menu.Items.Add("画像の既定アプリを設定…", null, delegate { RegisterImageViewer(); });
@@ -851,7 +853,9 @@ sealed partial class Browser
         };
         var temporary = new TabPage("一時メモ");
         var regular = new TabPage("通常メモ");
-        tabs.TabPages.AddRange(new[] { temporary, regular });
+        var snippets = new TabPage("定型コピー");
+        tabs.TabPages.AddRange(new[] { temporary, regular, snippets });
+        AddSnippetPage(snippets);
         tabs.DrawItem += (sender, args) => {
             bool selected = args.Index == tabs.SelectedIndex;
             using (var fill = new SolidBrush(selected ? Color.White : Color.FromArgb(231, 231, 231)))

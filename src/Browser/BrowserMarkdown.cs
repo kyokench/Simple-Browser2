@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -14,37 +14,61 @@ sealed partial class Browser
             extension.Equals(".markdown", StringComparison.OrdinalIgnoreCase);
     }
 
+    static bool IsPreviewFile(Uri file)
+    {
+        return IsLocalMarkdown(file) || (file != null && file.IsFile &&
+            string.Equals(Path.GetExtension(file.LocalPath), ".txt", StringComparison.OrdinalIgnoreCase));
+    }
+
     void ReloadCurrentPage()
     {
-        if (activeTab.MarkdownPage != null) ShowMarkdown(activeTab, activeTab.MarkdownPage);
+        if (activeTab.PreviewFile != null) ShowFilePreview(activeTab, activeTab.PreviewFile);
         else view.Reload();
     }
 
-    void ShowMarkdown(BrowserTab tab, Uri file)
+    void ShowFilePreview(BrowserTab tab, Uri file)
     {
         try
         {
             var info = new FileInfo(file.LocalPath);
-            if (info.Length > 512 * 1024)
+            bool markdown = IsLocalMarkdown(file);
+            string html;
+            if (markdown)
             {
-                SetTabStatus(tab, "この Markdown ファイルは大きすぎます（上限 512 KB）。");
-                return;
+                if (info.Length > 512 * 1024)
+                {
+                    SetTabStatus(tab, "この Markdown ファイルは大きすぎます（上限 512 KB）。");
+                    return;
+                }
+                html = RenderMarkdown(info.Name, File.ReadAllText(info.FullName));
             }
-            string html = RenderMarkdown(info.Name, File.ReadAllText(info.FullName));
+            else
+            {
+                // NavigateToString is limited to 2 MB. Keep large files editable.
+                if (info.Length > 4000000) { ShowFileEditor(file.LocalPath); return; }
+                Encoding encoding;
+                string text = DecodeSource(File.ReadAllBytes(info.FullName), out encoding);
+                html = "<!doctype html><html lang='ja'><meta charset='utf-8'><title>" +
+                    WebUtility.HtmlEncode(info.Name) + "</title><style>html{color-scheme:light dark}" +
+                    "body{margin:18px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;" +
+                    "font:16px/1.65 Consolas,'Meiryo UI',monospace}</style><body>" +
+                    WebUtility.HtmlEncode(text) + "</body></html>";
+            }
             if (Encoding.Unicode.GetByteCount(html) > 1900000)
             {
-                SetTabStatus(tab, "Markdown の表示内容が大きすぎます。");
+                if (!markdown) ShowFileEditor(file.LocalPath);
+                else SetTabStatus(tab, "Markdown の表示内容が大きすぎます。");
                 return;
             }
-            tab.MarkdownPage = file;
-            tab.MarkdownNavigationPending = true;
+            tab.PreviewFile = file;
+            tab.PreviewNavigationPending = true;
             tab.View.NavigateToString(html);
             if (activeTab == tab) address.Text = file.AbsoluteUri;
             UpdateTabTitle(tab);
             UpdateButtons();
         }
-        catch (IOException) { SetTabStatus(tab, "Markdown ファイルを読み込めませんでした。"); }
-        catch (UnauthorizedAccessException) { SetTabStatus(tab, "Markdown ファイルにアクセスできません。"); }
+        catch (IOException error) { SetTabStatus(tab, error.Message); }
+        catch (UnauthorizedAccessException) { SetTabStatus(tab, "ファイルにアクセスできません。"); }
     }
 
     static string RenderMarkdown(string name, string markdown)

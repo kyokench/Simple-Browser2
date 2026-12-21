@@ -16,8 +16,8 @@ sealed partial class Browser
         public Browser Owner;
         public readonly WebView2 View = new WebView2 { Dock = DockStyle.Fill, Visible = false };
         public Uri RequestedLocalPage;
-        public Uri MarkdownPage;
-        public bool MarkdownNavigationPending;
+        public Uri PreviewFile;
+        public bool PreviewNavigationPending;
         public string ZoomOrigin;
         public double FixedZoom;
         public bool Ready;
@@ -799,7 +799,7 @@ sealed partial class Browser
 
     static string TabAddress(BrowserTab tab)
     {
-        if (tab.MarkdownPage != null) return tab.MarkdownPage.AbsoluteUri;
+        if (tab.PreviewFile != null) return tab.PreviewFile.AbsoluteUri;
         string source = tab.View.CoreWebView2 == null ? null : tab.View.CoreWebView2.Source;
         return source == null || source == "about:blank" ? "" : source;
     }
@@ -813,7 +813,7 @@ sealed partial class Browser
             tab.Kind = FileKind(source);
         }
         string title = tab.View.CoreWebView2 == null ? null : tab.View.CoreWebView2.DocumentTitle;
-        tab.Title = tab.MarkdownPage != null ? Path.GetFileName(tab.MarkdownPage.LocalPath) :
+        tab.Title = tab.PreviewFile != null ? Path.GetFileName(tab.PreviewFile.LocalPath) :
             source.Length == 0 ? "新しいタブ" : string.IsNullOrWhiteSpace(title) ? source : title;
         tabList.Invalidate();
         if (activeTab == tab) Text = source.Length == 0 ? AppName : tab.Title + " · " + AppName;

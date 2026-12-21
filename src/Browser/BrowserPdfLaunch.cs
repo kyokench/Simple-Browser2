@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -17,7 +17,7 @@ sealed partial class Browser
     static bool IsLaunchableDocument(Uri document)
     {
         return IsLocalHtml(document) || IsLocalPdf(document) || IsLocalImage(document) ||
-            IsLocalMarkdown(document) || IsInternetShortcut(document);
+            IsPreviewFile(document) || IsInternetShortcut(document);
     }
 
     static Uri GetExternalLaunchTarget(string input)

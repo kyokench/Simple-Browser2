@@ -174,7 +174,7 @@ function position(){
   $('position').textContent=active?(p.row+1)+' 行   '+(p.column+1)+' 列':'';
 }
 function buttons(){
-  for(const key of ['save','as','find','replace','wrap']) $(key).disabled=!active;
+  for(const key of ['save','as','find','replace','wrap','run']) $(key).disabled=!active;
   $('all').disabled=![...docs.values()].some(d=>d.dirty||!d.path);
 }
 function mark(d){
@@ -287,6 +287,15 @@ $('refresh').onclick=()=>post('tree',{id:0});
 $('save').onclick=()=>save();
 $('all').onclick=saveAll;
 $('as').onclick=()=>save(active,true);
+$('run').onclick=async()=>{
+  const d=active;
+  if(!d||closing||pending)return;
+  if((d.dirty||!d.path)&&!confirm('変更を保存して実行の確認に進みますか？'))return;
+  if(!await save(d))return;
+  const result=await request('run',{id:d.id});
+  if(result.action==='launched')status('起動しました　'+d.name);
+  editor.focus();
+};
 $('find').onclick=()=>editor.execCommand('find');
 $('replace').onclick=()=>editor.execCommand('replace');
 $('wrap').onclick=()=>{
@@ -305,7 +314,11 @@ grip.onpointermove=e=>{
 window.addEventListener('keydown',e=>{
   if(pending||e.isComposing||dialog.open)return;
   if(e.key==='Escape')hideMenu();
-  if(e.key==='F5'){e.preventDefault();post('tree',{id:0});return;}
+  if(e.key==='F5'){
+    e.preventDefault();e.stopPropagation();
+    if(!e.repeat){if(e.ctrlKey)$('run').click();else post('tree',{id:0});}
+    return;
+  }
   const key=e.key.toLowerCase();
   let command;
   if(e.ctrlKey){
@@ -326,7 +339,7 @@ chrome.webview.addEventListener('message',e=>{
     case 'tree': tree(m);break;
     case 'open': openDoc(m);break;
     case 'select': select(docs.get(m.id));break;
-    case 'created':case 'renamed':case 'picked':case 'saved':case 'answer':case 'cancel':complete(m);break;
+    case 'launched':case 'created':case 'renamed':case 'picked':case 'saved':case 'answer':case 'cancel':complete(m);break;
     case 'exit':exit();break;
   }
 });

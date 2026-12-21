@@ -27,7 +27,7 @@ sealed partial class Browser : Form
                 if (!event.isTrusted || event.defaultPrevented || window !== top ||
                     event.target.isContentEditable || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
                 const files = Array.from(event.dataTransfer.files);
-                if (!files.length || !files.every(f => /\.(png|jpe?g|jfif|gif|webp|bmp|ico|avif|md|markdown)$/i.test(f.name))) return;
+                if (!files.length || !files.every(f => /\.(png|jpe?g|jfif|gif|webp|bmp|ico|avif|md|markdown|txt|html?)$/i.test(f.name))) return;
                 if (!window.chrome.webview.postMessageWithAdditionalObjects) return;
                 window.chrome.webview.postMessageWithAdditionalObjects('simplebrowser:drop',files);
                 event.preventDefault();
@@ -92,15 +92,6 @@ sealed partial class Browser : Form
             return;
         }
         string initialAddress = args.Length == 0 ? "" : string.Join(" ", args);
-        Uri textFile;
-        if (Uri.TryCreate(initialAddress, UriKind.Absolute, out textFile) && textFile.IsFile &&
-            textFile.LocalPath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
-        {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            RunTextEditor(null, textFile.LocalPath);
-            return;
-        }
         Uri launchTarget = GetExternalLaunchTarget(initialAddress);
         if (launchTarget != null && ForwardDocumentToOpenBrowser(launchTarget)) return;
         Application.EnableVisualStyles();
@@ -272,7 +263,7 @@ sealed partial class Browser : Form
                 {
                     var file = item as CoreWebView2File;
                     Uri dropped = file == null ? null : DocumentUri(file.Path);
-                    if ((IsLocalImage(dropped) || IsLocalMarkdown(dropped)) && File.Exists(dropped.LocalPath))
+                    if (IsViewerFile(dropped) && File.Exists(dropped.LocalPath))
                         tab.Owner.AddTab(dropped.AbsoluteUri);
                 }
                 return;
@@ -302,7 +293,7 @@ sealed partial class Browser : Form
             Uri share = ManualShareUri(target);
             if (share != null)
             {
-                if (IsLocalPdf(share) || IsInternetShortcut(share)) tab.Owner.AddTab(share.AbsoluteUri);
+                if (IsLocalPdf(share) || IsInternetShortcut(share) || IsViewerFile(share)) tab.Owner.AddTab(share.AbsoluteUri);
                 else tab.Owner.OpenFolder(tab, share.LocalPath, true);
                 return;
             }
@@ -351,7 +342,7 @@ sealed partial class Browser : Form
         core.SourceChanged += delegate {
             tab.Owner.RestoreSiteZoom(tab);
             if (core.Source != "about:blank" && !core.Source.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
-                tab.MarkdownPage = null;
+                tab.PreviewFile = null;
             if (tab.Owner.activeTab == tab)
             {
                 tab.Owner.address.Text = TabAddress(tab);
@@ -374,15 +365,15 @@ sealed partial class Browser : Form
             tab.CredentialToken = null;
             if (tab.Owner.activeTab == tab) tab.Owner.CloseCredentialChoice();
             if (tab.Owner.activeTab == tab && e.IsUserInitiated && !e.IsRedirected && IsAppLink(e.Uri)) return;
-            bool markdownPreview = tab.MarkdownNavigationPending &&
+            bool filePreview = tab.PreviewNavigationPending &&
                 (e.Uri == "about:blank" || e.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase));
-            tab.MarkdownNavigationPending = false;
+            tab.PreviewNavigationPending = false;
             var explicitlyRequested = tab.RequestedLocalPage;
             tab.RequestedLocalPage = null;
             Uri local = LocalUri(e.Uri);
             bool fromLocalPage = IsLocalHtml(LocalUri(core.Source));
             bool localClick = fromLocalPage && e.IsUserInitiated && !e.IsRedirected;
-            if (tab.Owner.activeTab == tab && (IsLocalPdf(local) || IsLocalImage(local) || IsLocalMarkdown(local)) &&
+            if (tab.Owner.activeTab == tab && (IsLocalPdf(local) || IsLocalImage(local) || IsPreviewFile(local)) &&
                 !local.Equals(explicitlyRequested) &&
                 !e.IsRedirected && e.NavigationKind == CoreWebView2NavigationKind.NewDocument &&
                 e.IsUserInitiated && File.Exists(local.LocalPath))
@@ -398,7 +389,7 @@ sealed partial class Browser : Form
                 return;
             }
             Uri document = DocumentUri(e.Uri);
-            bool requestedFileAllowed = (IsLocalImage(document) || (IsLocalPdf(document) && document.IsUnc)) &&
+            bool requestedFileAllowed = (IsLocalImage(document) || IsLocalHtml(document) || (IsLocalPdf(document) && document.IsUnc)) &&
                 !e.IsRedirected &&
                 (document.Equals(explicitlyRequested) || e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
                  (e.NavigationKind == CoreWebView2NavigationKind.Reload && document.Equals(tabView.Source)));
@@ -406,7 +397,7 @@ sealed partial class Browser : Form
                 (local.Equals(explicitlyRequested) || localClick ||
                  e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
                  (e.NavigationKind == CoreWebView2NavigationKind.Reload && local.Equals(tabView.Source)));
-            if (markdownPreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || requestedFileAllowed)
+            if (filePreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || requestedFileAllowed)
             {
                 imageNavigation = IsLocalImage(document) ? (ulong?)e.NavigationId : null;
                 tab.Owner.SetTabStatus(tab, "読み込み中…");
@@ -506,7 +497,7 @@ sealed partial class Browser : Form
                 Uri local = LocalUri(e.Uri);
                 if (local != null && Directory.Exists(local.LocalPath))
                     tab.Owner.OpenFolder(tab, local.LocalPath);
-                else if (IsLocalHtml(local) || IsLocalImage(local) || IsLocalMarkdown(local))
+                else if (IsLocalHtml(local) || IsLocalImage(local) || IsPreviewFile(local))
                     tab.Owner.AddTab(local.AbsoluteUri);
             }
         };
@@ -562,8 +553,8 @@ sealed partial class Browser : Form
         editButton.Enabled = EditableFile() != null;
         address.Enabled = ready;
         home.Enabled = homeOptions.Enabled = favorites.Enabled = googleSearch.Enabled = ready;
-        reload.Enabled = ready && (activeTab.MarkdownPage != null || IsWebAddress(view.CoreWebView2.Source) ||
-            IsLocalHtml(LocalUri(view.CoreWebView2.Source)) || IsLocalImage(DocumentUri(view.CoreWebView2.Source)) ||
+        reload.Enabled = ready && (activeTab.PreviewFile != null || IsWebAddress(view.CoreWebView2.Source) ||
+            IsLocalHtml(DocumentUri(view.CoreWebView2.Source)) || IsLocalImage(DocumentUri(view.CoreWebView2.Source)) ||
             IsLocalPdf(DocumentUri(view.CoreWebView2.Source)));
         UpdateZoomDisplay();
         back.Enabled = ready && view.CanGoBack;
@@ -574,7 +565,8 @@ sealed partial class Browser : Form
     {
         Uri uri;
         if (!Uri.TryCreate(value, UriKind.Absolute, out uri)) return false;
-        return uri.Scheme == "codex" || uri.Scheme == "chatgpt" ||
+        return value == "claude://claude.ai/new" ||
+            uri.Scheme == "codex" || uri.Scheme == "chatgpt" ||
             uri.Scheme == "mailto" || uri.Scheme == "tel";
     }
 
@@ -655,6 +647,12 @@ sealed partial class Browser : Form
         return uri != null && string.Equals(Path.GetExtension(uri.LocalPath), ".url", StringComparison.OrdinalIgnoreCase);
     }
 
+    // Shared files are viewable on explicit request, not trusted local pages.
+    static bool IsViewerFile(Uri file)
+    {
+        return IsLocalImage(file) || IsPreviewFile(file) || IsLocalHtml(file);
+    }
+
     static Uri DocumentUri(string value)
     {
         Uri local = LocalUri(value);
@@ -663,10 +661,10 @@ sealed partial class Browser : Form
         if (!Uri.TryCreate(value, UriKind.Absolute, out remote) || !remote.IsFile) return null;
         if (remote.IsUnc)
             return remote.Segments.Length >= 3 && (IsLocalPdf(remote) || IsInternetShortcut(remote) ||
-                IsLocalImage(remote)) ? remote : null;
-        // LocalUri excludes mapped network drives. Only images can use this fallback.
+                IsViewerFile(remote)) ? remote : null;
+        // LocalUri excludes mapped network drives. Use the same viewer formats for mapped drives.
         return remote.Host.Length == 0 && Regex.IsMatch(remote.LocalPath, @"^[a-z]:[\\/]", RegexOptions.IgnoreCase) &&
-            IsLocalImage(remote) ? remote : null;
+            IsViewerFile(remote) ? remote : null;
     }
 
     static string ReadInternetShortcut(string path)
@@ -730,9 +728,9 @@ sealed partial class Browser : Form
                 else tab.View.CoreWebView2.Navigate(target);
                 return;
             }
-            if (IsLocalMarkdown(local))
+            if (IsPreviewFile(local))
             {
-                ShowMarkdown(tab, local);
+                ShowFilePreview(tab, local);
                 return;
             }
             if ((IsLocalHtml(local) || IsLocalPdf(local) || IsLocalImage(local)) && File.Exists(local.LocalPath))
@@ -743,12 +741,12 @@ sealed partial class Browser : Form
             else if (IsLocalImage(local))
                 ReportImageError(tab, "画像ファイルを確認できませんでした。保存場所、共有先への接続、読み取り権限を確認してください。");
             else
-                SetTabStatus(tab, "既存の HTML、PDF、画像、または Markdown ファイルを指定してください。");
+                SetTabStatus(tab, "既存の HTML、PDF、画像、Markdown、またはテキストファイルを指定してください。");
             return;
         }
         if (input.TrimStart().StartsWith(@"\\", StringComparison.Ordinal))
         {
-            SetTabStatus(tab, "PDF、画像、または Web ショートカットの共有パスを指定してください。");
+            SetTabStatus(tab, "HTML、Markdown、テキスト、PDF、画像、または Web ショートカットの共有パスを指定してください。");
             return;
         }
         bool isSearch;
@@ -785,7 +783,7 @@ sealed partial class Browser : Form
             if (entry == null || !IsPageUrl(entry.Url)) return null;
             var file = DocumentUri(entry.Url);
             return IsWebAddress(entry.Url) || IsLocalHtml(file) || IsLocalPdf(file) || IsLocalImage(file) ||
-                IsLocalMarkdown(file) ? entry.Url : null;
+                IsPreviewFile(file) ? entry.Url : null;
         }
     }
 

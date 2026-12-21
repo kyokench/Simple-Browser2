@@ -16,6 +16,7 @@ public sealed class BrowserData
     public string HomePage { get; set; }
     public List<BrowserFavorite> Favorites { get; set; }
     public List<BrowserNote> Notes { get; set; }
+    public List<BrowserNote> Snippets { get; set; }
     public List<string> SearchHistory { get; set; }
     public List<BrowserVisit> Visits { get; set; }
     public string TemporaryNote { get; set; }
@@ -30,6 +31,7 @@ public sealed class BrowserData
         HomePage = "";
         Favorites = new List<BrowserFavorite>();
         Notes = new List<BrowserNote>();
+        Snippets = new List<BrowserNote>();
         SearchHistory = new List<string>();
         Visits = new List<BrowserVisit>();
         TemporaryNote = "";
