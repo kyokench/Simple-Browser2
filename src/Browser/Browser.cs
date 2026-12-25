@@ -404,6 +404,7 @@ sealed partial class Browser : Form
                  (e.NavigationKind == CoreWebView2NavigationKind.Reload && local.Equals(tabView.Source)));
             if (filePreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || requestedFileAllowed)
             {
+                tab.FaviconReset = false;
                 imageNavigation = IsLocalImage(document) ? (ulong?)e.NavigationId : null;
                 tab.Owner.SetTabStatus(tab, "読み込み中…");
                 return;

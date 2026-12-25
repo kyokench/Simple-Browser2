@@ -277,6 +277,14 @@ sealed partial class Browser
         var reopen = new ToolStripMenuItem("閉じたタブを開く", null, delegate { ReopenTab(); });
         reopen.ShortcutKeyDisplayString = "Ctrl+Shift+T";
         menu.Items.Add(reopen);
+        var resetIcons = new ToolStripMenuItem("ファビコンをリセット");
+        var resetCurrent = resetIcons.DropDownItems.Add("現在のタブ", null, delegate { ResetFavicons(false); });
+        var resetAll = resetIcons.DropDownItems.Add("このウィンドウの全タブ", null, delegate { ResetFavicons(true); });
+        resetIcons.DropDownOpening += delegate {
+            resetCurrent.Enabled = CanResetFavicon(activeTab);
+            resetAll.Enabled = openTabs.Any(CanResetFavicon);
+        };
+        menu.Items.Add(resetIcons);
         menu.Opening += delegate { reopen.Enabled = closedTabs.Count > 0; };
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("半角／全角を切り替え", null, delegate { BeginInvoke((Action)ToggleInputMode); });

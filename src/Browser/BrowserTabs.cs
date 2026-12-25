@@ -28,6 +28,7 @@ sealed partial class Browser
         public DocumentKind Kind;
         public string IconSource;
         public int FaviconVersion;
+        public bool FaviconReset;
         public BrowserTabGroup Group;
         public string GroupPage;
         public string Title = "新しいタブ";
@@ -821,15 +822,36 @@ sealed partial class Browser
         if (activeTab == tab) Text = source.Length == 0 ? AppName : tab.Title + " · " + AppName;
     }
 
+    static bool CanResetFavicon(BrowserTab tab)
+    {
+        return tab != null && tab.Kind == DocumentKind.Page && tab.Favicon != null;
+    }
+
+    void ResetFavicons(bool all)
+    {
+        foreach (var tab in openTabs)
+        {
+            if ((!all && tab != activeTab) || tab.Kind != DocumentKind.Page) continue;
+            tab.FaviconReset = true;
+            ClearTabFavicon(tab);
+        }
+        tabList.Invalidate();
+    }
+
+    static void ClearTabFavicon(BrowserTab tab)
+    {
+        // Discard pending icon requests too, so a late response cannot undo a reset.
+        tab.FaviconVersion++;
+        if (tab.Favicon != null) tab.Favicon.Dispose();
+        tab.Favicon = null;
+    }
+
     async void UpdateTabFavicon(BrowserTab tab)
     {
-        int version = ++tab.FaviconVersion;
-        if (tab.Favicon != null)
-        {
-            tab.Favicon.Dispose();
-            tab.Favicon = null;
-            tabList.Invalidate();
-        }
+        if (tab.FaviconReset || tab.View.IsDisposed) return;
+        ClearTabFavicon(tab);
+        int version = tab.FaviconVersion;
+        tabList.Invalidate();
         try
         {
             var core = tab.View.CoreWebView2;
