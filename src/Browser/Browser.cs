@@ -27,7 +27,7 @@ sealed partial class Browser : Form
                 if (!event.isTrusted || event.defaultPrevented || window !== top ||
                     event.target.isContentEditable || event.target.closest?.('input,textarea,[contenteditable=true]')) return;
                 const files = Array.from(event.dataTransfer.files);
-                if (!files.length || !files.every(f => /\.(png|jpe?g|jfif|gif|webp|bmp|ico|avif|md|markdown|txt|html?)$/i.test(f.name))) return;
+                if (!files.length || !files.every(f => /\.(png|jpe?g|jfif|gif|webp|bmp|ico|avif|md|markdown|txt|html?|url|pdf)$/i.test(f.name))) return;
                 if (!window.chrome.webview.postMessageWithAdditionalObjects) return;
                 window.chrome.webview.postMessageWithAdditionalObjects('simplebrowser:drop',files);
                 event.preventDefault();
@@ -73,6 +73,11 @@ sealed partial class Browser : Form
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--configure-web-links")
+        {
+            ConfigureWebLinks();
+            return;
+        }
         if (args.Length == 2 && args[0] == "--edit-in-folder")
         {
             Application.EnableVisualStyles();
@@ -263,7 +268,7 @@ sealed partial class Browser : Form
                 {
                     var file = item as CoreWebView2File;
                     Uri dropped = file == null ? null : DocumentUri(file.Path);
-                    if (IsViewerFile(dropped) && File.Exists(dropped.LocalPath))
+                    if (IsLaunchableDocument(dropped) && File.Exists(dropped.LocalPath))
                         tab.Owner.AddTab(dropped.AbsoluteUri);
                 }
                 return;
@@ -389,7 +394,7 @@ sealed partial class Browser : Form
                 return;
             }
             Uri document = DocumentUri(e.Uri);
-            bool requestedFileAllowed = (IsLocalImage(document) || IsLocalHtml(document) || (IsLocalPdf(document) && document.IsUnc)) &&
+            bool requestedFileAllowed = (IsLocalImage(document) || IsLocalHtml(document) || IsLocalPdf(document)) &&
                 !e.IsRedirected &&
                 (document.Equals(explicitlyRequested) || e.NavigationKind == CoreWebView2NavigationKind.BackOrForward ||
                  (e.NavigationKind == CoreWebView2NavigationKind.Reload && document.Equals(tabView.Source)));
@@ -452,7 +457,7 @@ sealed partial class Browser : Form
                     var features = e.WindowFeatures;
                     if (features.HasSize || features.HasPosition || !features.ShouldDisplayToolbar)
                     {
-                        host = new Browser("", true);
+                        host = new Browser("", true) { hideSingleTab = true };
                         host.environmentTask = tab.Owner.environmentTask;
                         var area = Screen.FromControl(opener).WorkingArea;
                         int width = features.HasSize ? (int)Math.Min(4096u, features.Width) + 90 : 920;
@@ -462,7 +467,6 @@ sealed partial class Browser : Form
                             Math.Min(area.Height, Math.Max(420,height)));
                         host.Location = new Point(area.Left + (area.Width-host.Width)/2, area.Top + (area.Height-host.Height)/2);
                         host.Show();
-                        if (!host.compactTabSidebar) host.ToggleTabSidebar();
                     }
                     popup = host.CreateTab("", null, true);
                     if (await host.InitializeTab(popup, "") && !tabView.IsDisposed && !popup.View.IsDisposed)
@@ -664,7 +668,7 @@ sealed partial class Browser : Form
                 IsViewerFile(remote)) ? remote : null;
         // LocalUri excludes mapped network drives. Use the same viewer formats for mapped drives.
         return remote.Host.Length == 0 && Regex.IsMatch(remote.LocalPath, @"^[a-z]:[\\/]", RegexOptions.IgnoreCase) &&
-            IsViewerFile(remote) ? remote : null;
+            IsLaunchableDocument(remote) ? remote : null;
     }
 
     static string ReadInternetShortcut(string path)

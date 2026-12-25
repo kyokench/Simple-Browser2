@@ -294,6 +294,7 @@ sealed partial class Browser
         menu.Items.Add("ID・パスワード", null, delegate { ShowCredentials(); });
         menu.Items.Add("ホームの設定", null, delegate { ShowHomeSettings(); });
         menu.Items.Add("画像の既定アプリを設定…", null, delegate { RegisterImageViewer(); });
+        menu.Items.Add("Webリンク・ショートカットの既定アプリを設定…", null, delegate { ConfigureWebLinks(); });
         Action<string> registerDocument = kind => {
             try
             {
@@ -468,13 +469,50 @@ sealed partial class Browser
         var label = new Label { Text = "検索履歴", Location = new Point(14, 61), AutoSize = true };
         var history = new ListBox { AccessibleName = "検索履歴", IntegralHeight = false, HorizontalScrollbar = true };
         history.SetBounds(14, 86, 462, 153);
-        var entries = ReadBrowserData().SearchHistory;
-        foreach (string term in entries) history.Items.Add(term);
+        var remove = new NeutralButton { Text = "選択を削除", Enabled = false };
+        var clear = new NeutralButton { Text = "すべて削除" };
+        remove.SetBounds(224, 51, 120, 31);
+        clear.SetBounds(350, 51, 126, 31);
         var feedback = new Label { Location = new Point(14, 249), Size = new Size(462, 25) };
-        if (entries.Count == 0) feedback.Text = "検索履歴はまだありません。";
-
+        Action refresh = delegate {
+            history.Items.Clear();
+            foreach (string term in ReadBrowserData().SearchHistory) history.Items.Add(term);
+            remove.Enabled = false;
+            clear.Enabled = history.Items.Count > 0;
+            feedback.Text = clear.Enabled ? "" : "検索履歴はまだありません。";
+        };
+        refresh();
         history.SelectedIndexChanged += delegate {
-            if (history.SelectedItem != null) input.Text = (string)history.SelectedItem;
+            remove.Enabled = history.SelectedItem != null;
+            if (remove.Enabled) input.Text = (string)history.SelectedItem;
+        };
+        bool confirming = false;
+        Action reset = delegate { confirming = false; clear.Text = "すべて削除"; };
+        history.Click += delegate { reset(); };
+        input.TextChanged += delegate { reset(); };
+        Action<bool> erase = all => {
+            string selected = history.SelectedItem as string;
+            if (!all && selected == null) return;
+            if (all && !confirming)
+            {
+                confirming = true;
+                clear.Text = "削除を確定";
+                feedback.Text = "すべての検索履歴を削除しますか？";
+                return;
+            }
+            reset();
+            string error = SaveBrowserData(data => {
+                if (all) data.SearchHistory.Clear();
+                else data.SearchHistory.RemoveAll(t => string.Equals(t,selected,StringComparison.OrdinalIgnoreCase));
+            }, "検索履歴を削除しました。");
+            if (error != null) { feedback.Text = error; return; }
+            if (all || input.Text == selected) input.Clear();
+            refresh();
+        };
+        remove.Click += delegate { erase(false); };
+        clear.Click += delegate { erase(true); };
+        history.KeyDown += (s,e) => {
+            if (e.KeyData == Keys.Delete) { e.SuppressKeyPress = true; erase(false); }
         };
         history.DoubleClick += delegate { submit.PerformClick(); };
         submit.Click += delegate {
@@ -490,7 +528,7 @@ sealed partial class Browser
             AddTab(GoogleSearchUrl(query));
             window.Close();
         };
-        window.Controls.AddRange(new Control[] { input, submit, label, history, feedback });
+        window.Controls.AddRange(new Control[] { input, submit, label, history, feedback, remove, clear });
         window.AcceptButton = submit;
         window.Shown += delegate { input.Focus(); };
         ShowPopup(window);

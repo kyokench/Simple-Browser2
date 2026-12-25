@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
@@ -27,6 +27,54 @@ sealed partial class Browser
                 MessageBox.Show(this, message, "画像を開けません", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         });
     }
+
+    static void ConfigureWebLinks()
+    {
+        try
+        {
+            const string name = "SimpleBrowser URL";
+            const string caps = @"Software\SimpleBrowser\URL\Capabilities";
+            const string progId = "SimpleBrowser.WebLink";
+            string exe = "\"" + Application.ExecutablePath + "\"";
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + progId))
+            {
+                key.SetValue("", "シンプルブラウザ Web リンク");
+                key.SetValue("URL Protocol", "");
+                using (var icon = key.CreateSubKey("DefaultIcon")) icon.SetValue("", exe + ",0");
+                using (var command = key.CreateSubKey(@"shell\open\command")) command.SetValue("", exe + " \"%1\"");
+                using (var app = key.CreateSubKey("Application"))
+                {
+                    app.SetValue("ApplicationName", name);
+                    app.SetValue("ApplicationIcon", exe + ",0");
+                }
+            }
+            using (var key = Registry.CurrentUser.CreateSubKey(caps))
+            {
+                key.SetValue("ApplicationName", name);
+                key.SetValue("ApplicationDescription", "Web リンクとインターネット ショートカットをシンプルブラウザで開きます。");
+                key.SetValue("ApplicationIcon", exe + ",0");
+                using (var links = key.CreateSubKey("URLAssociations"))
+                {
+                    links.SetValue("http", progId);
+                    links.SetValue("https", progId);
+                }
+            }
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
+                key.SetValue(name,caps);
+            using (var verb = Registry.CurrentUser.CreateSubKey(@"Software\Classes\InternetShortcut\shell\SimpleBrowserOpen"))
+            {
+                verb.SetValue("", "シンプルブラウザで開く");
+                verb.SetValue("Icon",exe + ",0");
+                using (var cmd = verb.CreateSubKey("command")) cmd.SetValue("",exe + " \"%1\"");
+            }
+            SHChangeNotify(0x08000000,0,IntPtr.Zero,IntPtr.Zero);
+            System.Diagnostics.Process.Start("ms-settings:defaultapps?registeredAppUser=" + Uri.EscapeDataString(name));
+        }
+        catch (Exception error) { MessageBox.Show(error.Message,"Web リンクの設定"); }
+    }
+
+    [DllImport("shell32.dll")]
+    static extern void SHChangeNotify(int change,uint flags,IntPtr first,IntPtr second);
 
     void RegisterImageViewer()
     {

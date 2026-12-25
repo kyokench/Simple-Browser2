@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -11,10 +11,21 @@ sealed partial class Browser
 {
     ContextMenuStrip credentialChoice;
 
-    static bool IsServerNameHttp(Uri page)
+    static bool SupportsHttpCredentials(Uri page)
     {
-        return page != null && page.Scheme == Uri.UriSchemeHttp && !page.IsLoopback &&
-            page.HostNameType == UriHostNameType.Dns && !page.IdnHost.Contains(".") && page.UserInfo.Length == 0;
+        if (page == null || page.Scheme != Uri.UriSchemeHttp || page.IsLoopback || page.UserInfo.Length != 0)
+            return false;
+        if (page.HostNameType == UriHostNameType.IPv4 || page.HostNameType == UriHostNameType.IPv6)
+            return true;
+        if (page.HostNameType != UriHostNameType.Dns) return false;
+        string host = page.IdnHost;
+        if (!host.Contains(".")) return true;
+        // A literal IP.aspx hostname is distinct from IP/login.aspx. Never share credentials.
+        if (!host.EndsWith(".aspx", StringComparison.OrdinalIgnoreCase)) return false;
+        string address = host.Substring(0,host.Length-5);
+        System.Net.IPAddress ip;
+        return System.Net.IPAddress.TryParse(address,out ip) &&
+            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && ip.ToString() == address;
     }
 
     void CloseCredentialChoice()
@@ -37,7 +48,7 @@ sealed partial class Browser
         credentialChoice = menu;
         string label = parts[3] == "id" ? "保存済みのIDを入力" : "保存済みのパスワードを入力";
         var page = new Uri(source);
-        bool http = IsServerNameHttp(page);
+        bool http = SupportsHttpCredentials(page);
         menu.Items.Add(label + "  ·  " + page.Authority + (http ? "（HTTP・暗号化なし）" : ""), null, delegate {
             if (activeTab == tab && version == tab.CredentialVersion && !tab.View.IsDisposed &&
                 source == tab.View.CoreWebView2.Source) FillSavedCredential(tab, parts[3]);
@@ -84,7 +95,7 @@ sealed partial class Browser
             if (core == null) return;
             string source = core.Source;
             if (!Uri.TryCreate(source, UriKind.Absolute, out page)) return;
-            bool http = IsServerNameHttp(page);
+            bool http = SupportsHttpCredentials(page);
             if (!http && page.Scheme != Uri.UriSchemeHttps && !(page.Scheme == Uri.UriSchemeHttp && page.IsLoopback)) return;
             string origin = page.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped);
             var entry = BrowserData.Load().Credentials.FirstOrDefault(item => item.Origin == origin);
@@ -175,7 +186,7 @@ sealed partial class Browser
             ? new Uri(page).GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped)
             : null;
         var current = origin == null ? null : new Uri(page);
-        bool serverHttp = IsServerNameHttp(current);
+        bool serverHttp = SupportsHttpCredentials(current);
         int offset = serverHttp ? 69 : 0;
         var window = ToolWindow(homeOptions, "ID・パスワード", new Size(500, origin == null ? 83 : 266 + offset));
         if (origin == null)

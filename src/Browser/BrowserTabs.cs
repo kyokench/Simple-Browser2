@@ -72,6 +72,7 @@ sealed partial class Browser
     float tabScale = 1f;
     int expandedTabWidth = DefaultTabWidth;
     bool compactTabSidebar;
+    bool hideSingleTab;
     readonly ColumnStyle compactColumn = new ColumnStyle(SizeType.Absolute, 0);
     readonly ColumnStyle compactHeaderColumn = new ColumnStyle(SizeType.Absolute, CompactTabWidth);
     readonly Panel compactHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -379,6 +380,7 @@ sealed partial class Browser
 
     void RebuildTabList()
     {
+        if (hideSingleTab && !compactTabSidebar) tabLayout.Panel1Collapsed = openTabs.Count <= 1;
         int top = tabList.TopIndex;
         var renderedGroups = new HashSet<BrowserTabGroup>();
         movingTabs = true;

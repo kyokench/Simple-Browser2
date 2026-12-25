@@ -239,7 +239,7 @@ sealed partial class Browser
         readonly PictureBox preview = new PictureBox { Dock = DockStyle.Fill, BackColor = Color.FromArgb(231,236,242),
             SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "画像プレビュー" };
         readonly Label info = new Label { Dock = DockStyle.Bottom, Height = 36, TextAlign = ContentAlignment.MiddleLeft };
-        readonly Button save, print, remove;
+        readonly Button save, print, remove, copy;
         int number;
 
         public ScreenshotWindow()
@@ -258,6 +258,8 @@ sealed partial class Browser
                 return button;
             };
             add("貼り付け  Ctrl+V", PasteImages);
+            copy = add("コピー  Ctrl+C", CopyImage);
+            copy.AccessibleName = "選択画像をクリップボードにコピー";
             add("すべて選択", SelectAllImages);
             save = add("保存  Ctrl+S", SaveImages);
             print = add("印刷プレビュー  Ctrl+P", PrintImages);
@@ -290,6 +292,7 @@ sealed partial class Browser
         {
             switch (keys)
             {
+                case Keys.Control | Keys.C: CopyImage(); return true;
                 case Keys.Control | Keys.V: PasteImages(); return true;
                 case Keys.Control | Keys.A: SelectAllImages(); return true;
                 case Keys.Control | Keys.S: SaveImages(); return true;
@@ -319,6 +322,7 @@ sealed partial class Browser
             }
             bool single = preview.Image != null && list.SelectedItems.Count == 1;
             foreach (var button in tools) button.Enabled = single;
+            copy.Enabled = single;
             undo.Enabled = single && history.Any(c=>c.Item == current);
             remove.Enabled = shot != null;
             save.Enabled = print.Enabled = preview.Image != null;
@@ -333,6 +337,20 @@ sealed partial class Browser
         void SelectAllImages()
         {
             for (int i = 0; i < list.Items.Count; i++) list.SetSelected(i,true);
+        }
+
+        void CopyImage()
+        {
+            if (!copy.Enabled || preview.Image == null) return;
+            try
+            {
+                Clipboard.SetImage(preview.Image);
+                info.Text = "  表示中の画像をクリップボードにコピーしました。";
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                info.Text = "  コピーできませんでした。もう一度お試しください。";
+            }
         }
 
         void PasteImages()
