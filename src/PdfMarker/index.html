@@ -1,0 +1,22 @@
+<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';connect-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self' blob:;img-src blob: data:;font-src blob: data:;style-src 'unsafe-inline';base-uri 'none'">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#dfe5ea;font:14px "Meiryo UI",sans-serif;color:#223447;display:flex;flex-direction:column;height:100vh}
+header{padding:9px 14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;background:white;border-bottom:1px solid #bfccd6}
+button,input{font:inherit;padding:7px 11px;border:1px solid #cbd5df;border-radius:6px;background:white;color:inherit}
+button{cursor:pointer}button:hover{background:#edf4ff}button:disabled{opacity:.45;cursor:default}
+input{width:68px;text-align:center;padding:7px 2px}
+strong{padding:5px 2px 1px;border-bottom:7px solid #ffeb44;margin-right:10px}
+#save{background:#076858;color:white;border-color:#076858;margin-left:auto}
+main{flex:1;overflow:auto;padding:18px}
+#paper{position:relative;margin:auto;background:white;box-shadow:0 3px 14px #10213538;touch-action:none;cursor:crosshair}
+canvas{display:block;width:100%;height:100%}
+mark{position:absolute;background:#ffed00a6;mix-blend-mode:multiply;pointer-events:none}
+footer{padding:9px 16px;background:white;overflow-wrap:anywhere}
+</style>
+<header><strong>黄色マーカー</strong><button id="prev">前へ</button><input type="number" id="page" min="1" value="1" aria-label="ページ番号"><span id="count"></span><button id="next">次へ</button>
+<button id="minus">－</button><button id="fit">幅に合わせる</button><button id="plus">＋</button>
+<button id="undo" disabled>元に戻す</button><button id="save" disabled>上書き保存</button></header>
+<main><div id="paper"><canvas></canvas></div></main>
+<footer>PDFを読み込んでいます…</footer>
+<script src="dist/pdf-lib.min.js"></script><script type="module" src="marker.js"></script></html>

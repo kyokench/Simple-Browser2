@@ -25,7 +25,10 @@ try {
     $app = @('/target:winexe','/win32icon:assets\SimpleBrowser.ico','/win32manifest:assets\SimpleBrowser.manifest')
 
     Write-Host '[1/3] SimpleBrowser'
-    $browser = @('/reference:System.Security.dll','/reference:System.Runtime.Serialization.dll',
+    $browser = @('/reference:System.Security.dll','/reference:System.Runtime.Serialization.dll','/reference:System.IO.Compression.dll',
+        '/resource:lib\PdfMarker.zip,marker.zip',
+        '/resource:src\PdfMarker\index.html,marker.html',
+        '/resource:src\PdfMarker\marker.js,marker.js',
         '/reference:System.Web.Extensions.dll', "/reference:$framework\Microsoft.VisualBasic.dll",
         '/resource:lib\Ace\ace-bundle.js,ace.js',
         '/resource:src\FolderEditor\index.html,folder.html',

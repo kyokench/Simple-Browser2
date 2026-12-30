@@ -27,7 +27,7 @@ sealed partial class Browser
     {
         if (!ready) return null;
         Uri file = DocumentUri(TabAddress(activeTab));
-        return IsLocalHtml(file) || IsPreviewFile(file) ? file.LocalPath : null;
+        return IsLocalHtml(file) || IsPreviewFile(file) || IsLocalPdf(file) ? file.LocalPath : null;
     }
 
     void OpenFileForEditing()
@@ -99,6 +99,17 @@ sealed partial class Browser
     void EditCurrentFile()
     {
         string path = EditableFile();
+        if (path != null && path.EndsWith(".pdf",StringComparison.OrdinalIgnoreCase))
+        {
+            ShowEditorTab(new PdfMarker(path,delegate {
+                foreach (var tab in openTabs)
+                {
+                    var file = tab.Ready ? DocumentUri(TabAddress(tab)) : null;
+                    if (file != null && String.Equals(file.LocalPath,path,StringComparison.OrdinalIgnoreCase)) tab.View.Reload();
+                }
+            }));
+            return;
+        }
         if (path != null) ShowFileEditor(path);
     }
 
