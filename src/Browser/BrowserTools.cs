@@ -257,7 +257,7 @@ sealed partial class Browser
         sidebarButton.Click += delegate { ToggleTabSidebar(); };
         home.Click += delegate {
             string page = HomePage();
-            if ((ModifierKeys & Keys.Control) != 0) AddTab(page);
+            if ((ModifierKeys & Keys.Control) != 0) AddTab(page, null, false);
             else OpenSavedPage(page);
         };
         home.MouseUp += (sender, args) => {
@@ -288,6 +288,12 @@ sealed partial class Browser
         menu.Opening += delegate { reopen.Enabled = closedTabs.Count > 0; };
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("半角／全角を切り替え", null, delegate { BeginInvoke((Action)ToggleInputMode); });
+        var mobile = menu.Items.Add("スマホ表示に切り替え（再読み込み）", null, delegate { ToggleMobileView(); });
+        menu.Opening += delegate {
+            mobile.Enabled = ready && IsWebAddress(view.CoreWebView2.Source);
+            mobile.Text = activeTab != null && activeTab.DesktopAgent != null
+                ? "PC表示に戻す（再読み込み）" : "スマホ表示に切り替え（再読み込み）";
+        };
         menu.Items.Add(zoomMenuButton);
         zoomMenuButton.Click += delegate { ToggleZoomLock(); };
         menu.Opening += delegate { UpdateZoomDisplay(); };
@@ -387,11 +393,11 @@ sealed partial class Browser
         };
     }
 
-    bool OpenPdfFile(string path)
+    bool OpenPdfFile(string path, bool activate = true)
     {
         Uri local = LocalUri(path);
         if (!IsLocalPdf(local) || !File.Exists(local.LocalPath)) return false;
-        AddTab(local.AbsoluteUri);
+        AddTab(local.AbsoluteUri, null, activate);
         return true;
     }
 

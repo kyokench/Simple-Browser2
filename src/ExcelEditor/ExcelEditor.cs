@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using System.IO;
 using System.Linq;
 using System.Globalization;
@@ -30,7 +32,13 @@ sealed class ExcelEditor : Form
         try
         {
             string file = null;
-            if (args.Length > 0)
+            if (args.Length == 2 && args[0] == "--file")
+            {
+                file = Path.GetFullPath(args[1]);
+                if (!String.Equals(Path.GetExtension(file), ".xlsx", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("対応形式は .xlsx です。");
+            }
+            else if (args.Length > 0)
             {
                 using (var dlg = new OpenFileDialog { Filter = Filter, Title = "Excelファイルを開いて編集" })
                 {
@@ -72,6 +80,7 @@ sealed class ExcelEditor : Form
         tools.Padding = new Padding(8,6,8,6);
         ButtonFor("保存", delegate { SaveBook(false); });
         ButtonFor("名前を付けて保存", delegate { SaveBook(true); });
+        ButtonFor("ヘッダー", EditHeader);
         tools.Items.Add(new ToolStripSeparator());
         ButtonFor("太字", delegate { bool b = !Current.Style.Font.Bold; FormatCells(s => s.Font.Bold = b); });
         ButtonFor("文字色", delegate { PickColor(false); });
@@ -174,6 +183,134 @@ sealed class ExcelEditor : Form
             action();
         }); });
     }
+    static IXLHFItem[] HeaderParts(IXLWorksheet ws)
+    {
+        var h = ws.PageSetup.Header;
+        return new[] { h.Left, h.Center, h.Right };
+    }
+
+    internal static string[] ReadHeader(IXLWorksheet ws, XLHFOccurrence page)
+    {
+        return HeaderParts(ws).Select(p => p.GetText(page) ?? "").ToArray();
+    }
+
+    internal static bool SetHeader(IXLWorksheet ws, XLHFOccurrence page, string[] values)
+    {
+        var parts = HeaderParts(ws);
+        bool changed = false;
+        for (int i=0; i<parts.Length; i++)
+        {
+            if ((parts[i].GetText(page) ?? "") == values[i]) continue;
+            parts[i].Clear(page);
+            if (values[i].Length > 0) parts[i].AddText(values[i],page);
+            changed = true;
+        }
+        return changed;
+    }
+
+    // Ignore escaped ampersands and quoted font names when locating Excel size codes.
+    static readonly Regex HeaderSizes = new Regex(@"&&|&""[^""]*""|&([0-9]{1,3})(?: (?=[0-9]))?");
+
+    internal static string SizeHeader(string text,string size)
+    {
+        string plain = HeaderSizes.Replace(text,m=>m.Groups[1].Success ? "" : m.Value);
+        if (plain.Length==0 || size=="標準") return plain;
+        int points;
+        if (!int.TryParse(size,out points) || points<1 || points>409)
+            throw new ArgumentException("文字サイズは1～409の整数で指定してください。");
+        return "&"+points+(plain[0]>='0' && plain[0]<='9' ? " " : "")+plain;
+    }
+
+    void EditHeader()
+    {
+        if (sheet.Protection.IsProtected) throw new IOException("保護シートのヘッダーは変更できません。");
+        using (var dialog = new Form { Text="印刷ヘッダー  —  "+sheet.Name, Font=Font,
+            StartPosition=FormStartPosition.CenterParent, ClientSize=new Size(740,335),
+            FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false })
+        {
+            var pages = new TabControl { Left=14, Top=12, Width=712, Height=162 };
+            var fields = new Dictionary<XLHFOccurrence,Func<string>[]>();
+            Dictionary<XLHFOccurrence,string[]> edits=null;
+            var focused = new Dictionary<TabPage,TextBox>();
+            Action<XLHFOccurrence,string> addPage = (kind,label) => {
+                var page = new TabPage(label) { BackColor=Color.White };
+                pages.TabPages.Add(page);
+                var values = ReadHeader(sheet,kind);
+                var boxes = new TextBox[3];
+                var readers = new Func<string>[3];
+                fields.Add(kind,readers);
+                for (int i=0; i<3; i++)
+                {
+                    string original=values[i].Replace("\r\n","\n");
+                    var sizes=HeaderSizes.Matches(original).Cast<Match>().Where(m=>m.Groups[1].Success).ToArray();
+                    bool single=sizes.Length==1 && sizes[0].Index==0;
+                    string initial=single ? sizes[0].Groups[1].Value : sizes.Length==0 ? "標準" : "既存";
+                    string content=single ? original.Substring(sizes[0].Length) : original;
+                    var box = new TextBox { Multiline=true, ScrollBars=ScrollBars.Vertical,
+                        Left=10+i*230, Top=36, Width=222, Height=84, AcceptsReturn=true,
+                        Text=content.Replace("\n","\r\n") };
+                    var size=new ComboBox { Left=box.Left+110, Top=4, Width=82, MaxLength=3,
+                        AccessibleName=new[]{"左","中央","右"}[i]+"の文字サイズ（pt）" };
+                    size.Items.AddRange(new object[]{"標準","8","9","10","11","12","14","16","18","20","22","24","26","28","32","36","48","72"});
+                    if (initial=="既存") size.Items.Insert(0,initial);
+                    size.Text=initial;
+                    readers[i]=delegate {
+                        string text=box.Text.Replace("\r\n","\n");
+                        if (size.Text==initial && text==content) return original;
+                        if (size.Text==initial && !single) return text;
+                        return SizeHeader(text,size.Text.Trim());
+                    };
+                    page.Controls.Add(size);
+                    page.Controls.Add(new Label { Text="pt",AutoSize=true,Left=size.Right+3,Top=9 });
+                    box.Enter += delegate { focused[page]=box; };
+                    boxes[i]=box;
+                    page.Controls.Add(new Label { Text=new[]{"左","中央","右"}[i],
+                        AutoSize=true, Left=box.Left, Top=10 });
+                    page.Controls.Add(box);
+                }
+                focused[page]=boxes[1];
+            };
+            bool split = sheet.PageSetup.DifferentOddEvenPagesOnHF;
+            addPage(XLHFOccurrence.OddPages,split?"奇数ページ":"標準");
+            if (split) addPage(XLHFOccurrence.EvenPages,"偶数ページ");
+            if (sheet.PageSetup.DifferentFirstPageOnHF) addPage(XLHFOccurrence.FirstPage,"先頭ページ");
+            dialog.Controls.Add(pages);
+            string[] names={"ページ番号","総ページ数","日付","時刻","ファイル名","シート名"};
+            for (int i=0; i<names.Length; i++)
+            {
+                string code="&"+"PNDTFA"[i];
+                var button=new Button { Text=names[i], Left=14+i*119, Top=184, Width=114, Height=34 };
+                button.Click += delegate {
+                    var box=focused[pages.SelectedTab];
+                    box.SelectedText=code;
+                    box.Focus();
+                };
+                dialog.Controls.Add(button);
+            }
+            dialog.Controls.Add(new Label { Left=16, Top=230, Width=706, Height=46, UseMnemonic=false,
+                Text="印刷時にページ上部に表示されます。&P はページ番号、&N は総ページ数です。\n「&」を文字として印刷するには「&&」と入力してください。" });
+            var ok=new Button { Text="適用", Left=492, Top=282, Width=110, Height=36 };
+            var cancel=new Button { Text="キャンセル", Left=612, Top=282, Width=110, Height=36,
+                DialogResult=DialogResult.Cancel };
+            dialog.CancelButton=cancel;
+            dialog.Controls.AddRange(new Control[]{ok,cancel});
+            ok.Click += delegate {
+                try { edits=fields.ToDictionary(p=>p.Key,p=>p.Value.Select(read=>read()).ToArray()); }
+                catch (ArgumentException ex) { MessageBox.Show(dialog,ex.Message); return; }
+                foreach (var values in edits.Values)
+                    if (values.Sum(v=>v.Length==0?0:v.Length+2)>255)
+                    {
+                        MessageBox.Show(dialog,"各ページのヘッダーは左・中央・右の指定コードを含めて255文字以内にしてください。");
+                        return;
+                    }
+                dialog.DialogResult=DialogResult.OK;
+            };
+            if (dialog.ShowDialog(this)!=DialogResult.OK) return;
+            foreach (var pair in edits)
+                if (SetHeader(sheet,pair.Key,pair.Value)) Changed();
+        }
+    }
+
     void Title() { Text = (dirty ? "* " : "") + (path == null ? "新しいブック" : Path.GetFileName(path)) + "  —  Excelエディター"; }
     void Changed() { dirty = true; Title(); }
     IXLCell Current { get { return sheet.Cell(grid.CurrentCell.RowIndex+1,grid.CurrentCell.ColumnIndex+1); } }

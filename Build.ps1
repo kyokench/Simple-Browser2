@@ -19,11 +19,14 @@ try {
     New-Item -ItemType Directory -Path $excel -Force | Out-Null
     Copy-Item lib\WebView2\* $work -Force
     Copy-Item lib\ExcelEditor\* $excel -Force
+    $config = [IO.File]::ReadAllText((Resolve-Path lib\ExcelEditor\ExcelEditor.exe.config))
+    $config = $config.Replace('</assemblyBinding>', '<probing privatePath="ExcelEditor"/></assemblyBinding>')
+    [IO.File]::WriteAllText((Join-Path $PWD "$work\SimpleBrowser.exe.config"), $config)
     $app = @('/target:winexe','/win32icon:assets\SimpleBrowser.ico','/win32manifest:assets\SimpleBrowser.manifest')
 
     Write-Host '[1/3] SimpleBrowser'
     $browser = @('/reference:System.Security.dll','/reference:System.Runtime.Serialization.dll',
-        '/reference:System.Web.Extensions.dll',
+        '/reference:System.Web.Extensions.dll', "/reference:$framework\Microsoft.VisualBasic.dll",
         '/resource:lib\Ace\ace-bundle.js,ace.js',
         '/resource:src\FolderEditor\index.html,folder.html',
         '/resource:src\FolderEditor\editor.js,editor.js',
@@ -60,6 +63,7 @@ try {
     Copy-Item lib\Ace\Ace-LICENSE.txt bin -Force
     Copy-Item lib\ExcelEditor\* bin\ExcelEditor -Force
     Copy-Item "$work\SimpleBrowser.exe" bin -Force
+    Copy-Item "$work\SimpleBrowser.exe.config" bin -Force
     Copy-Item "$work\SimpleBrowserPDF.exe" bin -Force
     Copy-Item "$work\SimpleBrowserText.exe" bin -Force
     Copy-Item "$excel\ExcelEditor.exe" bin\ExcelEditor -Force

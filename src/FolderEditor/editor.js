@@ -59,17 +59,74 @@ function relative(path) {
 }
 const menu=$('fileMenu'), dialog=$('nameDialog'), input=$('itemName');
 function hideMenu(){menu.hidden=true;}
+const workbook=name=>/[.](xls[xmb]?|xlt[xm]?)$/i.test(name);
+const wordFile=name=>/[.](doc[xm]?|dot[xm]?)$/i.test(name);
 function showMenu(e,parent=0,entry=null){
   e.preventDefault();e.stopPropagation();
   if(pending||closing)return;
   const target=entry?.folder?entry.id:parent;
+  const file=entry&&!entry.folder;
+  $('openBrowserFile').hidden=!file||(!entry.image&&ext(entry.name)!=='pdf');
+  $('openBrowserFile').textContent=entry?.image?'シンプルブラウザで画像を開く':'シンプルブラウザでPDFを開く';
+  $('openBrowserFile').onclick=()=>{hideMenu();request('openBrowserFile',{id:entry.id});};
+  $('pasteFiles').onclick=()=>pasteFiles(target);
+  $('createFolder').onclick=()=>askName(target,null,'mkdir');
+  $('cutFile').hidden=$('copyFile').hidden=$('duplicate').hidden=!file;
+  $('cutFile').onclick=()=>cutFile(entry);
+  $('copyFile').onclick=async()=>{
+    hideMenu();
+    if((await request('copy',{id:entry.id})).action==='copied')status(entry.name+' をコピーしました');
+  };
+  $('duplicate').onclick=()=>askName(parent,entry,'duplicate');
+  $('excel').hidden=!file||!workbook(entry.name);
+  $('word').hidden=!file||!wordFile(entry.name);
+  $('word').onclick=()=>{hideMenu();request('word',{id:entry.id});};
+  const pdf=$('officePdf');
+  const txt=file&&/[.]txt$/i.test(entry.name);
+  const image=file&&entry.image;
+  pdf.hidden=!image&&!txt&&$('excel').hidden&&$('word').hidden;
+  pdf.textContent=image?'画像ファイルをPDFにする…':txt?'テキストファイルをPDFにする…':$('excel').hidden?'WordファイルをPDFにする…':'ExcelファイルをPDFにする…';
+  pdf.title=image?'画像全体をA4の1ページに配置':txt?'保存済みの内容を変換':$('excel').hidden?'文書全体':'保存時のアクティブシートのみ';
+  pdf.onclick=async()=>{
+    hideMenu();
+    status('PDFの保存先を選択してください');
+    const result=await request('officePdf',{id:entry.id});
+    $('printText').textContent='';
+    if(result.action==='exported'){
+      post('tree',{id:parent});
+      status('PDFを保存しました　'+result.path);
+    }else status('PDFは保存されませんでした');
+  };
+  $('builtinExcel').hidden=!file||!/[.]xlsx$/i.test(entry.name);
+  $('embedExcel').hidden=$('builtinExcel').hidden;
+  $('embedExcel').onclick=()=>{hideMenu();request('embedWorkbook',{id:entry.id});};
+  for(const key of ['excel','builtinExcel'])$(key).onclick=()=>{
+    hideMenu();
+    request('workbook',{id:entry.id,builtin:key==='builtinExcel'});
+  };
   $('createFile').onclick=()=>askName(target,null);
   $('renameItem').hidden=!entry;
   $('renameItem').onclick=()=>askName(parent,entry);
+  $('deleteItem').hidden=!entry;
+  $('deleteItem').firstChild.textContent=entry?.folder?'フォルダを削除… ':'ファイルを削除… ';
+  $('deleteItem').onclick=()=>deleteItem(parent,entry);
   menu.hidden=false;
   menu.style.left=Math.min(e.clientX,innerWidth-menu.offsetWidth-4)+'px';
   menu.style.top=Math.min(e.clientY,innerHeight-menu.offsetHeight-4)+'px';
   $('createFile').focus({preventScroll:true});
+}
+async function cutFile(entry){
+  hideMenu();
+  if((await request('cut',{id:entry.id})).action==='cut')
+    status(entry.name+' を切り取りました。移動先で貼り付けてください');
+}
+async function pasteFiles(target){
+  hideMenu();
+  const reply=await request('paste',{id:target});
+  if(reply.action!=='pasted')return;
+  if(!reply.count){status('移動元と移動先が同じです');return;}
+  if(target&&!expanded.has(target)){expanded.add(target);post('tree',{id:0});}
+  status(reply.count+(reply.move?' 件のファイルを移動しました':' 件のファイルを貼り付けました'));
 }
 $('tree').oncontextmenu=$('root').oncontextmenu=e=>showMenu(e);
 document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))hideMenu();},true);
@@ -77,12 +134,16 @@ window.addEventListener('blur',hideMenu);
 $('tree').addEventListener('scroll',hideMenu);
 $('cancelName').onclick=()=>dialog.close();
 input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('acceptName').click();};
-function askName(parent,entry){
+function askName(parent,entry,action=entry?'rename':'create'){
   hideMenu();
-  $('nameLabel').textContent=entry?'名前を変更':'新規ファイルを作成';
-  $('acceptName').textContent=entry?'変更':'作成';
+  $('nameLabel').textContent={rename:'名前を変更',create:'新規ファイルを作成',mkdir:'新規フォルダを作成',duplicate:'保存済みのファイルを複製'}[action];
+  $('acceptName').textContent=action==='rename'?'変更':action==='duplicate'?'複製':'作成';
   input.value=entry?.name||'';
-  input.placeholder='ファイル名（例：index.html）';
+  if(action==='duplicate'){
+    const pos=entry.name.lastIndexOf('.');
+    input.value=pos>0?entry.name.slice(0,pos)+' - コピー'+entry.name.slice(pos):entry.name+' - コピー';
+  }
+  input.placeholder=action==='mkdir'||entry?.folder?'フォルダ名':'ファイル名（例：index.html）';
   dialog.showModal();
   input.focus();
   const dot=input.value.lastIndexOf('.');
@@ -92,7 +153,7 @@ function askName(parent,entry){
     if(!name.trim()){input.focus();return;}
     dialog.close();
     if(entry&&name===entry.name)return;
-    const reply=await request(entry?'rename':'create',{id:entry?entry.id:parent,name});
+    const reply=await request(action,{id:entry?entry.id:parent,name});
     if(reply.action==='created'){
       if(parent)expanded.add(parent);
       post('tree',{id:0});
@@ -132,6 +193,75 @@ function initFolder(m){
   root=m.root;$('rootName').textContent=m.name;$('root').title=root;
   select(null);complete(m);
 }
+async function deleteItem(parent,entry){
+  if(!entry||pending||closing||dialog.open)return;
+  hideMenu();
+  const dirty=[...docs.values()].filter(d=>d.dirty).map(d=>d.id);
+  const reply=await request('delete',{id:entry.id,folder:entry.folder,dirty});
+  if(reply.action!=='deleted')return;
+  for(const id of reply.opened)if(docs.has(id))removeDoc(docs.get(id));
+  if(entry.folder){expanded.delete(entry.id);folders.delete(entry.id);}
+  post('tree',{id:parent});
+  status(entry.name+' を削除しました');
+}
+$('root').dataset.folder='0';
+function enableFileMove(button,entry,parent){
+  button.onpointerdown=start=>{
+    if(start.button!==0||!start.isPrimary||pending||closing)return;
+    const pointer=start.pointerId;
+    let dragging=false,target=null,scroll=0,frame=0;
+    const treeView=$('tree');
+    function highlightTarget(x,y){
+      const row=document.elementFromPoint(x,y)?.closest('[data-folder]');
+      target?.classList.remove('dropTarget');
+      target=row&&Number(row.dataset.folder)!==parent?row:null;
+      target?.classList.add('dropTarget');
+    }
+    function finish(){
+      cancelAnimationFrame(frame);
+      button.onpointermove=button.onpointerup=button.onlostpointercapture=null;
+      document.removeEventListener('keydown',cancel,true);
+      if(button.hasPointerCapture(pointer))button.releasePointerCapture(pointer);
+      button.classList.remove('dragSource');
+      target?.classList.remove('dropTarget');
+      document.body.classList.remove('movingFile');
+    }
+    function cancel(e){if(e.key==='Escape')finish();}
+    document.addEventListener('keydown',cancel,true);
+    button.setPointerCapture(pointer);
+    button.onlostpointercapture=finish;
+    button.onpointermove=e=>{
+      if(!dragging&&Math.hypot(e.clientX-start.clientX,e.clientY-start.clientY)<6)return;
+      dragging=true;
+      button.classList.add('dragSource');
+      document.body.classList.add('movingFile');
+      const r=treeView.getBoundingClientRect();
+      scroll=e.clientY<r.top+22?-6:e.clientY>r.bottom-22?6:0;
+      cancelAnimationFrame(frame);
+      function tick(){
+        highlightTarget(e.clientX,e.clientY);
+        if(scroll){treeView.scrollTop+=scroll;frame=requestAnimationFrame(tick);}
+      }
+      tick();
+    };
+    button.onpointerup=async e=>{
+      if(dragging)highlightTarget(e.clientX,e.clientY);
+      finish();
+      if(!dragging)return;
+      const block=click=>click.stopImmediatePropagation();
+      button.addEventListener('click',block,true);
+      setTimeout(()=>button.removeEventListener('click',block,true),0);
+      if(!target||pending||closing)return;
+      const dest=Number(target.dataset.folder);
+      const reply=await request('moveFile',{id:entry.id,parent:dest});
+      if(reply.moved){
+        if(dest)expanded.add(dest);
+        post('tree',{id:0});
+        status(entry.name+' を移動しました');
+      }
+    };
+  };
+}
 function tree(msg) {
   const parent=folders.get(msg.id);
   if(!parent || !parent.isConnected)return;
@@ -141,10 +271,27 @@ function tree(msg) {
     const button=el('button','row');
     button.title=entry.name;
     button.oncontextmenu=e=>showMenu(e,msg.id,entry);
+    button.onkeydown=e=>{
+      if(e.ctrlKey&&!e.isComposing&&!pending&&!closing&&!dialog.open){
+        const key=e.key.toLowerCase();
+        if(key==='v'||(key==='x'&&!entry.folder)){
+          e.preventDefault();e.stopPropagation();
+          if(!e.repeat){
+            if(key==='x')cutFile(entry);
+            else pasteFiles(entry.folder?entry.id:msg.id);
+          }
+          return;
+        }
+      }
+      if(e.key!=='Delete'||e.isComposing)return;
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat)deleteItem(msg.id,entry);
+    };
     const arrow=el('span','chevron',entry.folder?'›':'');
     button.append(arrow,entry.folder?icon('folder'):badge(entry.name),el('span','truncate',entry.name));
     parent.append(button);
     if(entry.folder){
+      button.dataset.folder=entry.id;
       const children=el('div','children');
       children.style.marginLeft='14px';
       children.hidden=true;
@@ -160,7 +307,15 @@ function tree(msg) {
       if(expanded.has(entry.id))button.click();
     } else {
       button.dataset.file=(parent.dataset.path||'')+entry.name;
-      button.onclick=()=>post('open',{id:entry.id});
+      enableFileMove(button,entry,msg.id);
+      if(entry.image||ext(entry.name)==='pdf'){
+        button.onclick=()=>status('右クリックからシンプルブラウザで開けます');
+      }else if(workbook(entry.name)||wordFile(entry.name)){
+        button.onclick=()=>status('右クリックで開く方法やPDFへの変換を選べます');
+      }else{
+        button.onclick=()=>post('open',{id:entry.id});
+        button.ondblclick=()=>editor.focus();
+      }
     }
     if(entry.folder)folders.get(entry.id).dataset.path=(parent.dataset.path||'')+entry.name+'\\';
   }
@@ -265,6 +420,10 @@ async function canClose(d){
 }
 async function closeDoc(d){
   if(!d||pending||closing||!await canClose(d))return;
+  removeDoc(d);
+  post('closed',{id:d.id});
+}
+function removeDoc(d){
   const index=[...docs.keys()].indexOf(d.id);
   docs.delete(d.id);
   d.tab.remove();
@@ -274,12 +433,12 @@ async function closeDoc(d){
     select(rest[Math.min(index,rest.length-1)]||null);
   }
   d.session.destroy();
-  post('closed',{id:d.id});
 }
 async function exit(){
-  if(pending||closing)return;
+  if(closing)return;
+  if(pending){post('cancelExit');return;}
   closing=true;
-  for(const d of docs.values())if(!await canClose(d)){closing=false;editor.focus();return;}
+  for(const d of docs.values())if(!await canClose(d)){closing=false;post('cancelExit');editor.focus();return;}
   post('exit');
 }
 $('new').onclick=$('start').onclick=()=>post('new');
@@ -337,8 +496,18 @@ chrome.webview.addEventListener('message',e=>{
   switch(m.action){
     case 'init': initFolder(m);break;
     case 'tree': tree(m);break;
-    case 'open': openDoc(m);break;
-    case 'select': select(docs.get(m.id));break;
+    case 'open':case 'select':{
+      const row=document.activeElement;
+      if(m.action==='open')openDoc(m);else select(docs.get(m.id));
+      if(row.matches('[data-file]'))row.focus({preventScroll:true});
+      break;
+    }
+    case 'exporting':status('PDFに変換しています…');break;
+    case 'moved':
+      for(const [id,path] of Object.entries(m.changes))updatePath(docs.get(Number(id)),path);
+      if(active&&m.changes[active.id])select(active);
+      break;
+    case 'moveDone':case 'cut':case 'exported':case 'pasted':case 'copied':case 'deleted':
     case 'launched':case 'created':case 'renamed':case 'picked':case 'saved':case 'answer':case 'cancel':complete(m);break;
     case 'exit':exit();break;
   }

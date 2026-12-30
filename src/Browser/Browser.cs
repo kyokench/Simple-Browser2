@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -33,7 +33,8 @@ sealed partial class Browser : Form
                 event.preventDefault();
             });
             window.addEventListener('pointerdown', event => {
-                if (event.isTrusted) window.chrome.webview.postMessage('simplebrowser:dismiss-popup');
+                if (event.isTrusted) window.chrome.webview.postMessage(event.ctrlKey && event.button === 0
+                    ? 'simplebrowser:ctrl-press' : 'simplebrowser:dismiss-popup');
             }, true);
 
             const loopback = ['localhost', '127.0.0.1', '[::1]'];
@@ -92,7 +93,7 @@ sealed partial class Browser : Form
             {
                 window.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
                 window.StartPosition = FormStartPosition.CenterScreen;
-                Application.Run(window);
+                Application.Run(new BrowserLifetime(window));
             }
             return;
         }
@@ -107,11 +108,11 @@ sealed partial class Browser : Form
     // Editors and popup windows can remain open after the first browser closes.
     sealed class BrowserLifetime : ApplicationContext
     {
-        public BrowserLifetime(Browser browser) : base(browser) { }
+        public BrowserLifetime(Form browser) : base(browser) { }
         protected override void OnMainFormClosed(object sender, EventArgs e)
         {
             foreach (Form window in Application.OpenForms)
-                if (window != MainForm && !window.IsDisposed && !window.Disposing &&
+                if (window.TopLevel && window != MainForm && !window.IsDisposed && !window.Disposing &&
                     (window is Browser || window is FolderEditor || window is TextEditorWindow || window is ScreenshotWindow))
                 {
                     MainForm = window;
@@ -132,7 +133,7 @@ sealed partial class Browser : Form
             Icon = icons == null ? Icon.ExtractAssociatedIcon(Application.ExecutablePath)
                 : new Icon(icons, SystemInformation.IconSize);
         ClientSize = new Size(Math.Min(1260, Screen.PrimaryScreen.WorkingArea.Width - 32), 740);
-        MinimumSize = new Size(610, 360);
+        MinimumSize = new Size(388, 360);
         StartPosition = FormStartPosition.CenterScreen;
         Font = interfaceFont;
         address.Font = addressFont;
@@ -175,7 +176,7 @@ sealed partial class Browser : Form
         back.Click += delegate {
             middleHandled = (Control.MouseButtons & MouseButtons.Middle) != 0;
             if ((ModifierKeys & Keys.Control) != 0 || middleHandled)
-                OpenPreviousPage();
+                OpenPreviousPage((ModifierKeys & Keys.Control) == 0);
             else view.GoBack();
         };
         back.MouseUp += (sender, args) => {
@@ -194,10 +195,94 @@ sealed partial class Browser : Form
         UpdateButtons();
         Shown += delegate {
             ApplyTabDpi();
+            EnableNarrowLayout(bar);
             if (popupWindow) return;
             StartDocumentListener();
             RestoreTabGroups(initialAddress);
         };
+    }
+
+    void EnableNarrowLayout(TableLayoutPanel bar)
+    {
+        var actions = new Control[] { back, forward, reload, home, notes, googleSearch,
+            favorites, pdfButton, screenshotButton, editButton };
+        int originalHeight = bar.Height;
+        float buttonWidth = bar.ColumnStyles[0].Width;
+        bool stacked = false, autoCompact = false;
+        Action fit = delegate {
+            if (WindowState == FormWindowState.Minimized || IsDisposed || Disposing) return;
+            bool narrow = ClientSize.Width < TabPixel(715);
+            if (narrow != stacked)
+            {
+                stacked = narrow;
+                bar.SuspendLayout();
+                try
+                {
+                    bar.RowCount = narrow ? 2 : 1;
+                    bar.Height = narrow ? originalHeight + TabPixel(40) : originalHeight;
+                    bar.RowStyles.Clear();
+                    bar.RowStyles.Add(new RowStyle(SizeType.Percent, narrow ? 50 : 100));
+                    if (narrow) bar.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+                    for (int i = 0; i < 13; i++)
+                    {
+                        var col = bar.ColumnStyles[i];
+                        if (narrow)
+                        {
+                            col.SizeType = i < 10 ? SizeType.Percent : SizeType.Absolute;
+                            col.Width = i < 10 ? 10 : 0;
+                        }
+                        else
+                        {
+                            col.SizeType = i == 4 || i == 11 ? SizeType.Percent : SizeType.Absolute;
+                            col.Width = i == 4 ? 89 : i == 11 ? 11 : buttonWidth;
+                        }
+                    }
+                    bar.SetColumnSpan(address, narrow ? 9 : 1);
+                    bar.SetColumn(address, narrow ? 0 : 4);
+                    bar.SetColumn(homeOptions, narrow ? 9 : 12);
+                    for (int i = 0; i < actions.Length; i++)
+                        bar.SetCellPosition(actions[i], new TableLayoutPanelCellPosition(
+                            narrow || i < 4 ? i : i + 1, narrow ? 1 : 0));
+                }
+                finally { bar.ResumeLayout(true); }
+            }
+
+            bool compact = ClientSize.Width < TabPixel(445);
+            if (compact && !compactTabSidebar && !tabLayout.Panel1Collapsed)
+            {
+                autoCompact = true;
+                ToggleTabSidebar();
+            }
+            else if (!compact && autoCompact)
+            {
+                autoCompact = false;
+                if (compactTabSidebar) ToggleTabSidebar();
+            }
+            sidebarButton.Enabled = !compact;
+        };
+        ClientSizeChanged += delegate { fit(); };
+        fit();
+    }
+
+    void ToggleMobileView()
+    {
+        var tab = activeTab;
+        if (tab == null || !ready || !IsWebAddress(tab.View.CoreWebView2.Source)) return;
+        var core = tab.View.CoreWebView2;
+        if (tab.DesktopAgent == null)
+        {
+            string agent = core.Settings.UserAgent;
+            string mobile = new Regex(@"\([^)]*\)").Replace(agent, "(Linux; Android 10; K)", 1);
+            mobile = Regex.Replace(mobile, @" Edg/[\d.]+", "").Replace(" Safari/", " Mobile Safari/");
+            core.Settings.UserAgent = mobile;
+            tab.DesktopAgent = agent;
+        }
+        else
+        {
+            core.Settings.UserAgent = tab.DesktopAgent;
+            tab.DesktopAgent = null;
+        }
+        core.Reload();
     }
 
     static Button MakeButton(string text, string label)
@@ -256,6 +341,27 @@ sealed partial class Browser : Form
         var core = tabView.CoreWebView2;
         core.Settings.IsWebMessageEnabled = true;
         core.Settings.AreHostObjectsAllowed = false;
+        core.ContextMenuRequested += (sender, args) => {
+            var target = args.ContextMenuTarget;
+            if (!target.HasLinkUri) return;
+            Uri folder;
+            if (!Uri.TryCreate(target.LinkUri,UriKind.Absolute,out folder) || !folder.IsFile) return;
+            if (LocalUri(target.LinkUri) == null && !IsLocalHtml(DocumentUri(core.Source)) &&
+                !(IsWebAddress(core.Source) && new Uri(core.Source).IsLoopback)) return;
+            if (!Directory.Exists(folder.LocalPath)) return;
+            foreach (bool embed in new[] { false, true })
+            {
+                var item = core.Environment.CreateContextMenuItem(
+                    embed ? "フォルダを開いて編集（タブ組み込み）" : "フォルダを開いて編集（別ウィンドウ）", null,
+                    CoreWebView2ContextMenuItemKind.Command);
+                item.CustomItemSelected += delegate {
+                    var owner = tab.Owner;
+                    if (!owner.IsDisposed) owner.BeginInvoke((Action)(() => owner.ShowFolderEditor(folder.LocalPath,embed)));
+                };
+                args.MenuItems.Insert(0, item);
+            }
+        };
+        DateTime ctrlPress = DateTime.MinValue;
         core.WebMessageReceived += (s, e) => {
             if (tab.Owner.activeTab != tab) return;
             string target;
@@ -273,8 +379,9 @@ sealed partial class Browser : Form
                 }
                 return;
             }
-            if (target == "simplebrowser:dismiss-popup")
+            if (target == "simplebrowser:dismiss-popup" || target == "simplebrowser:ctrl-press")
             {
+                ctrlPress = target == "simplebrowser:ctrl-press" ? DateTime.UtcNow : DateTime.MinValue;
                 tab.Owner.CloseToolbarPopup();
                 return;
             }
@@ -298,7 +405,9 @@ sealed partial class Browser : Form
             Uri share = ManualShareUri(target);
             if (share != null)
             {
-                if (IsLocalPdf(share) || IsInternetShortcut(share) || IsViewerFile(share)) tab.Owner.AddTab(share.AbsoluteUri);
+                if (IsLocalPdf(share) || IsInternetShortcut(share) || IsViewerFile(share))
+                    tab.Owner.AddTab(share.AbsoluteUri, null, (ModifierKeys & Keys.Control) == 0 &&
+                        (DateTime.UtcNow - ctrlPress).TotalMilliseconds > 500);
                 else tab.Owner.OpenFolder(tab, share.LocalPath, true);
                 return;
             }
@@ -336,11 +445,11 @@ sealed partial class Browser : Form
         core.HistoryChanged += delegate { tab.Owner.UpdateButtons(); };
         core.DocumentTitleChanged += delegate { tab.Owner.UpdateTabTitle(tab); };
         core.FaviconChanged += delegate { tab.Owner.UpdateTabFavicon(tab); };
+        ulong? zoomNavigation = null;
         tabView.ZoomFactorChanged += delegate {
-            if (tab == tab.Owner.activeTab && tab.FixedZoom > 0 &&
-                (ModifierKeys & Keys.Control) != 0 &&
-                Math.Abs(tabView.ZoomFactor - tab.FixedZoom) > 0.0001)
-                tab.Owner.SaveSiteZoom(tab.ZoomOrigin, tabView.ZoomFactor);
+            // WebView2 can notify after Ctrl is released. Ignore its temporary zoom during navigation.
+            if (!zoomNavigation.HasValue && tab == tab.Owner.activeTab)
+                tab.Owner.RememberChangedZoom(tab);
             ApplyFixedZoom(tab);
             if (tab == tab.Owner.activeTab) tab.Owner.UpdateZoomDisplay();
         };
@@ -404,6 +513,7 @@ sealed partial class Browser : Form
                  (e.NavigationKind == CoreWebView2NavigationKind.Reload && local.Equals(tabView.Source)));
             if (filePreview || e.Uri == "about:blank" || IsWebAddress(e.Uri) || localPageAllowed || requestedFileAllowed)
             {
+                zoomNavigation = e.NavigationId;
                 tab.FaviconReset = false;
                 imageNavigation = IsLocalImage(document) ? (ulong?)e.NavigationId : null;
                 tab.Owner.SetTabStatus(tab, "読み込み中…");
@@ -420,6 +530,7 @@ sealed partial class Browser : Form
             }
         };
         core.NavigationCompleted += (s, e) => {
+            if (zoomNavigation == e.NavigationId) zoomNavigation = null;
             tab.Owner.RestoreSiteZoom(tab);
             if (e.IsSuccess)
             {
@@ -436,11 +547,15 @@ sealed partial class Browser : Form
             }
             tab.Owner.UpdateTabTitle(tab);
             if (e.IsSuccess) tab.Owner.RecordVisit(tab);
+            if (e.IsSuccess && core.Source == "https://luzzblog.com/calender/index.php#manual-week")
+                ShowManualWeek(core);
             tab.Owner.UpdateButtons();
         };
         core.NewWindowRequested += async (s, e) => {
             e.Handled = true;
             if (!e.IsUserInitiated) return;
+            bool activate = (ModifierKeys & Keys.Control) == 0 && (DateTime.UtcNow - ctrlPress).TotalMilliseconds > 500;
+            ctrlPress = DateTime.MinValue;
             if (IsAppLink(e.Uri) && tab.Owner.activeTab == tab)
             {
                 e.Handled = false;
@@ -469,7 +584,7 @@ sealed partial class Browser : Form
                         host.Location = new Point(area.Left + (area.Width-host.Width)/2, area.Top + (area.Height-host.Height)/2);
                         host.Show();
                     }
-                    popup = host.CreateTab("", null, true);
+                    popup = host.CreateTab("", null, host != opener || activate);
                     if (await host.InitializeTab(popup, "") && !tabView.IsDisposed && !popup.View.IsDisposed)
                     {
                         e.NewWindow = popup.View.CoreWebView2;
@@ -496,14 +611,14 @@ sealed partial class Browser : Form
                     }
                 }
             }
-            else if (tab.Owner.activeTab == tab && tab.Owner.OpenPdfFile(e.Uri)) return;
+            else if (tab.Owner.activeTab == tab && tab.Owner.OpenPdfFile(e.Uri, activate)) return;
             else if (tab.Owner.activeTab == tab && IsLocalHtml(LocalUri(core.Source)))
             {
                 Uri local = LocalUri(e.Uri);
                 if (local != null && Directory.Exists(local.LocalPath))
                     tab.Owner.OpenFolder(tab, local.LocalPath);
                 else if (IsLocalHtml(local) || IsLocalImage(local) || IsPreviewFile(local))
-                    tab.Owner.AddTab(local.AbsoluteUri);
+                    tab.Owner.AddTab(local.AbsoluteUri, null, activate);
             }
         };
         core.WindowCloseRequested += delegate {
@@ -792,7 +907,7 @@ sealed partial class Browser : Form
         }
     }
 
-    async void OpenPreviousPage()
+    async void OpenPreviousPage(bool activate = true)
     {
         if (!ready || !view.CanGoBack) return;
         var tab = activeTab;
@@ -807,7 +922,7 @@ sealed partial class Browser : Form
         catch (SerializationException) { }
         if (IsDisposed || tab.View.IsDisposed || activeTab != tab) return;
         if (url == null) SetTabStatus(tab, "前のページを新しいタブで開けません。");
-        else AddTab(url);
+        else AddTab(url, null, activate);
     }
 
     void FocusPageSearch(BrowserTab tab)
@@ -824,6 +939,8 @@ sealed partial class Browser : Form
 
     protected override bool ProcessCmdKey(ref Message message, Keys keyData)
     {
+        if (activeTab != null && activeTab.Editor != null && keyData == (Keys.Control | Keys.F))
+            return base.ProcessCmdKey(ref message,keyData);
         if (keyData == (Keys.Control | Keys.F) && activeTab != null &&
             (!ready || (!view.ContainsFocus && (address.Focused || tabList.Focused || newTabButton.Focused))))
         {
@@ -859,6 +976,3 @@ sealed partial class Browser : Form
         return base.ProcessCmdKey(ref message, keyData);
     }
 }
-
-
-

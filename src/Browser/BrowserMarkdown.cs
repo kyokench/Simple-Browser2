@@ -23,7 +23,11 @@ sealed partial class Browser
     void ReloadCurrentPage()
     {
         if (activeTab.PreviewFile != null) ShowFilePreview(activeTab, activeTab.PreviewFile);
-        else view.Reload();
+        else
+        {
+            RememberChangedZoom(activeTab);
+            view.Reload();
+        }
     }
 
     void ShowFilePreview(BrowserTab tab, Uri file)

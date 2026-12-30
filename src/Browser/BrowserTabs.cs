@@ -14,10 +14,13 @@ sealed partial class Browser
     sealed class BrowserTab
     {
         public Browser Owner;
+        public Form Editor;
+        public Control Surface { get { return (Control)Editor ?? View; } }
         public readonly WebView2 View = new WebView2 { Dock = DockStyle.Fill, Visible = false };
         public Uri RequestedLocalPage;
         public Uri PreviewFile;
         public bool PreviewNavigationPending;
+        public string DesktopAgent;
         public string ZoomOrigin;
         public double FixedZoom;
         public bool Ready;
@@ -118,6 +121,7 @@ sealed partial class Browser
     void ToggleTabSidebar()
     {
         compactTabSidebar = !compactTabSidebar;
+        tabLayout.Panel1MinSize = compactTabSidebar ? 0 : ExpandedTabMinimum;
         if (compactTabSidebar)
         {
             expandedTabWidth = tabLayout.SplitterDistance;
@@ -242,6 +246,7 @@ sealed partial class Browser
         tabLayout.Panel2.Controls.Add(pageHost);
         tabLayout.Margin = Padding.Empty;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        if (popupWindow) layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.ColumnStyles.Add(compactColumn);
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.Controls.Add(compactHost, 0, 0);
@@ -548,7 +553,7 @@ sealed partial class Browser
 
     BrowserTab CreateTab(string initialPage, BrowserTabGroup group, bool activate, bool appendAtEnd = false)
     {
-        var anchor = activate && !appendAtEnd ? activeTab : null;
+        var anchor = appendAtEnd ? null : activeTab;
         if (anchor != null && group == null && anchor.Group != null && !anchor.Group.IsCollapsed)
             group = anchor.Group;
         var tab = new BrowserTab { Owner = this, Group = group, GroupPage = initialPage ?? "" };
@@ -561,8 +566,8 @@ sealed partial class Browser
         if (activate)
         {
             tabList.SelectedItem = tab;
-            if (tab.Group != null && tab.GroupPage.Length > 0) SaveTabGroups(new[] { tab.Group });
         }
+        if (!appendAtEnd && tab.Group != null && tab.GroupPage.Length > 0) SaveTabGroups(new[] { tab.Group });
         return tab;
     }
 
@@ -570,10 +575,11 @@ sealed partial class Browser
     {
         if (tab.View.IsDisposed || !openTabs.Contains(tab)) return;
         CloseCredentialChoice();
-        if (activeTab != null && activeTab != tab) activeTab.View.Hide();
+        if (activeTab != null && activeTab != tab) activeTab.Surface.Hide();
         activeTab = tab;
-        tab.View.BringToFront();
-        tab.View.Show();
+        tab.Surface.BringToFront();
+        tab.Surface.Show();
+        if (tab.Editor != null) tab.Editor.Focus();
         if (tab.Ready && IsHandleCreated) BeginInvoke((Action)delegate {
             if (activeTab != tab || tab.View.IsDisposed || IsDisposed) return;
             tab.View.BringToFront();
@@ -604,6 +610,7 @@ sealed partial class Browser
 
     void CloseTab(BrowserTab closing)
     {
+        if (closing.Editor != null) { closing.Editor.Close(); return; }
         if (popupWindow && openTabs.Count == 1) { Close(); return; }
         string url = closing.Ready ? TabAddress(closing) : closing.GroupPage;
         if (IsPageUrl(url))
@@ -701,6 +708,11 @@ sealed partial class Browser
             return;
         }
         var tab = (BrowserTab)tabList.Items[index];
+        if (compactTabSidebar)
+        {
+            tabGroupMenu.Items.Add("タブを閉じる", null, delegate { CloseTab(tab); });
+            tabGroupMenu.Items.Add(new ToolStripSeparator());
+        }
         var detach = tabGroupMenu.Items.Add("別のウィンドウに移動", null, delegate {
             DetachTab(tab, tabList.PointToScreen(point));
         });
@@ -764,7 +776,7 @@ sealed partial class Browser
     {
         var snapshots = groups.Select(group => new BrowserTabGroup {
             Id = group.Id, Name = group.Name, IsCollapsed = group.IsCollapsed,
-            Pages = openTabs.Where(tab => tab.Group == group).Select(tab => tab.GroupPage).ToList()
+            Pages = openTabs.Where(tab => tab.Group == group && tab.Editor == null).Select(tab => tab.GroupPage).ToList()
         }).ToArray();
         return SaveBrowserData(data => {
             foreach (var snapshot in snapshots)
@@ -787,7 +799,7 @@ sealed partial class Browser
         var groups = data.TabGroups.Where(group => !string.IsNullOrEmpty(group.Id) && group.Pages != null).ToArray();
         foreach (var group in groups)
             foreach (string page in group.Pages)
-                AddTab(page, group, false);
+                AddTab(page, group, false, true);
         var first = tabList.Items.OfType<BrowserTab>().FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(homeAddress) || first == null) AddTab(homeAddress);
         else tabList.SelectedItem = first;
@@ -816,10 +828,11 @@ sealed partial class Browser
             tab.Kind = FileKind(source);
         }
         string title = tab.View.CoreWebView2 == null ? null : tab.View.CoreWebView2.DocumentTitle;
-        tab.Title = tab.PreviewFile != null ? Path.GetFileName(tab.PreviewFile.LocalPath) :
+        tab.Title = tab.Editor != null ? tab.Editor.Text :
+            tab.PreviewFile != null ? Path.GetFileName(tab.PreviewFile.LocalPath) :
             source.Length == 0 ? "新しいタブ" : string.IsNullOrWhiteSpace(title) ? source : title;
         tabList.Invalidate();
-        if (activeTab == tab) Text = source.Length == 0 ? AppName : tab.Title + " · " + AppName;
+        if (activeTab == tab) Text = source.Length == 0 && tab.Editor == null ? AppName : tab.Title + " · " + AppName;
     }
 
     static bool CanResetFavicon(BrowserTab tab)
@@ -882,4 +895,3 @@ sealed partial class Browser
         if (activeTab == tab) status.Text = message;
     }
 }
-

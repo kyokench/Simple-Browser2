@@ -9,6 +9,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Microsoft.VisualBasic.FileIO;
 
 sealed partial class Browser
 {
@@ -22,10 +23,57 @@ sealed partial class Browser
             return;
         }
         if (folder == null) return;
+        ShowFolderEditor(folder);
+    }
+
+    void ShowFolderEditor(string folder, bool embed = false)
+    {
+        if (!Directory.Exists(folder))
+        {
+            MessageBox.Show(this, folder, "フォルダを開けません");
+            return;
+        }
         var window = new FolderEditor(folder);
+        window.TabHost = this;
         window.Icon = Icon;
         window.FileSaved += RefreshEditedPage;
-        window.Show();
+        if (embed) ShowEditorTab(window);
+        else window.Show();
+    }
+
+    void ShowEditorTab(Form editor)
+    {
+        editor.TopLevel = false;
+        editor.FormBorderStyle = FormBorderStyle.None;
+        editor.MinimumSize = Size.Empty;
+        editor.WindowState = FormWindowState.Normal;
+        editor.Dock = DockStyle.Fill;
+        var tab = CreateTab("",null,false);
+        tab.Editor = editor;
+        pageHost.Controls.Add(editor);
+        editor.TextChanged += delegate { if (openTabs.Contains(tab)) UpdateTabTitle(tab); };
+        editor.FormClosed += delegate {
+            if (!Disposing && !IsDisposed && openTabs.Contains(tab)) RemoveTab(tab,true);
+        };
+        tabList.SelectedItem = tab;
+        if (activeTab != tab) ActivateTab(tab);
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        foreach (var tab in openTabs.Where(t => t.Editor != null).ToArray())
+        {
+            tabList.SelectedItem = tab;
+            var folder = tab.Editor as FolderEditor;
+            if (folder != null) folder.ResumeClose = () => {
+                if (!IsDisposed && !Disposing) BeginInvoke((Action)Close);
+            };
+            tab.Editor.Close();
+            if (openTabs.Contains(tab)) { e.Cancel = true; return; }
+        }
+        base.OnFormClosing(e);
     }
 
     // IFileDialog and IShellItem methods must follow the native vtable order.
@@ -104,9 +152,13 @@ sealed partial class Browser
 
     sealed class FolderEditor : Form
     {
+        internal Browser TabHost;
+        internal Action ResumeClose;
         const string EditorUrl = "https://folder-editor.invalid/";
         const int Limit = 8 * 1024 * 1024;
         string root, pickedFolder;
+        string printImageUrl;
+        CoreWebView2WebResourceResponse printImageResponse;
         readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill };
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 100000000 };
         readonly Dictionary<int, string> items = new Dictionary<int, string>();
@@ -161,6 +213,11 @@ sealed partial class Browser
                     core.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
                     core.WebResourceRequested += (s,e) => {
                         string url = e.Request.Uri;
+                        if (url == printImageUrl && e.ResourceContext == CoreWebView2WebResourceContext.Image)
+                        {
+                            e.Response = printImageResponse;
+                            return;
+                        }
                         string resource = url == EditorUrl ? "folder.html" : url == EditorUrl+"ace.js" ? "ace.js" :
                             url == EditorUrl+"editor.js" ? "editor.js" : null;
                         if (resource == null)
@@ -218,7 +275,8 @@ sealed partial class Browser
             var entries = files
                 .Where(f => (f.Attributes & (FileAttributes.ReparsePoint | FileAttributes.System)) == 0)
                 .OrderByDescending(f => f is DirectoryInfo).ThenBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)
-                .Select(f => new { id = ItemId(f.FullName), name = f.Name, folder = f is DirectoryInfo }).ToArray();
+                .Select(f => new { id = ItemId(f.FullName), name = f.Name, folder = f is DirectoryInfo,
+                    image = f is FileInfo && ImageTypes.Contains(f.Extension.ToLowerInvariant()) }).ToArray();
             Send(new { action = "tree", id, entries });
         }
 
@@ -256,6 +314,260 @@ sealed partial class Browser
             OpenDocument(path);
         }
 
+        string CheckedItem(int id, bool folder)
+        {
+            string path = items[id];
+            string prefix = root.TrimEnd('\\') + "\\";
+            if (id == 0 || !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                Directory.Exists(path) != folder) throw new IOException("対象を確認して一覧を更新してください。");
+            for (string p = path; p != null && p.Length >= prefix.Length; p = Path.GetDirectoryName(p))
+                if ((File.GetAttributes(p) & (FileAttributes.ReparsePoint | FileAttributes.System)) != 0)
+                    throw new IOException("リンクやシステム項目は操作できません。");
+            return path;
+        }
+
+        void CreateFolder(int parent, string name)
+        {
+            string path = ChildPath(parent == 0 ? root : CheckedItem(parent,true), name);
+            if (Directory.Exists(path) || File.Exists(path)) throw new IOException("同じ名前が既にあります。");
+            Directory.CreateDirectory(path);
+            Send(new { action = "created", parent });
+        }
+
+        const string DropEffect = "Preferred DropEffect";
+        [DllImport("user32.dll")]
+        static extern uint GetClipboardSequenceNumber();
+
+        void CutFile(int id)
+        {
+            var data = new DataObject();
+            data.SetFileDropList(new System.Collections.Specialized.StringCollection { CheckedItem(id,false) });
+            data.SetData(DropEffect,new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Move)));
+            Clipboard.SetDataObject(data,true);
+            Send(new { action="cut" });
+        }
+
+        bool TransferFile(string file,string destination,bool move)
+        {
+            string name = Path.GetFileName(file);
+            string path = ChildPath(destination,name);
+            if (move && path.Equals(file,StringComparison.OrdinalIgnoreCase)) return false;
+            for (int n = 1; File.Exists(path) || Directory.Exists(path); n++)
+                path = ChildPath(destination,Path.GetFileNameWithoutExtension(name) +
+                    (move ? " (" + n + ")" : n == 1 ? " - コピー" : " - コピー (" + n + ")") + Path.GetExtension(name));
+            if (!move) { File.Copy(file,path,false); return true; }
+            if (documents.Values.Any(d=>String.Equals(d.Path,path,StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("移動先のファイルがエディターで開かれています。");
+            File.Move(file,path);
+            int stale;
+            if (ids.TryGetValue(path,out stale)) { items.Remove(stale); ids.Remove(path); }
+            Send(new { action="moved", changes=TrackMove(file,path,false) });
+            return true;
+        }
+
+        void PasteFiles(int parent)
+        {
+            string destination = parent == 0 ? root : CheckedItem(parent,true);
+            uint sequence = GetClipboardSequenceNumber();
+            var data = Clipboard.GetDataObject();
+            var files = data == null ? null : data.GetData(DataFormats.FileDrop) as string[];
+            if (files == null || files.Length == 0 || files.Any(f => !File.Exists(f)))
+                throw new IOException("ファイルをコピーまたは切り取りしてから貼り付けてください。フォルダは貼り付けできません。");
+            var effect = data.GetData(DropEffect) as MemoryStream;
+            bool move = effect != null && effect.Length >= 4 &&
+                BitConverter.ToInt32(effect.ToArray(),0) == (int)DragDropEffects.Move;
+            int count = 0;
+            try
+            {
+                foreach (string file in files)
+                    if (TransferFile(file,destination,move)) count++;
+            }
+            finally { if (count > 0) ListFolder(move ? 0 : parent); }
+            if (move && count > 0 && sequence != 0 && sequence == GetClipboardSequenceNumber())
+                try { Clipboard.Clear(); } catch (ExternalException) { }
+            Send(new { action = "pasted", count, move });
+        }
+
+        void OpenBrowserFile(int id)
+        {
+            var file = new Uri(CheckedItem(id,false));
+            if (!IsLocalPdf(file) && !IsLocalImage(file)) throw new IOException("PDFまたは画像ファイルを選択してください。");
+            if (TabHost == null || TabHost.IsDisposed)
+                TabHost = Application.OpenForms.OfType<Browser>().FirstOrDefault(b => !b.IsDisposed);
+            if (TabHost != null)
+            {
+                if (TabHost.WindowState == FormWindowState.Minimized) TabHost.WindowState = FormWindowState.Normal;
+                TabHost.AddTab(file.AbsoluteUri);
+                TabHost.Activate();
+            }
+            else if (!ForwardDocumentToOpenBrowser(file))
+            {
+                TabHost = new Browser(file.AbsoluteUri);
+                TabHost.Show();
+            }
+            Send(new { action="launched" });
+        }
+
+        void EmbedWorkbook(int id)
+        {
+            string path = CheckedItem(id,false);
+            if (!String.Equals(Path.GetExtension(path),".xlsx",StringComparison.OrdinalIgnoreCase))
+                throw new IOException("対応形式は .xlsx です。");
+            string exe = Path.Combine(Application.StartupPath,"ExcelEditor","ExcelEditor.exe");
+            var type = System.Reflection.Assembly.LoadFrom(exe).GetType("ExcelEditor",true);
+            var editor = (Form)Activator.CreateInstance(type, System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic,null,new object[] { path },null);
+            if (TabHost == null || TabHost.IsDisposed)
+                TabHost = Application.OpenForms.OfType<Browser>().FirstOrDefault(b => !b.IsDisposed);
+            if (TabHost == null) { TabHost = new Browser("",true); TabHost.Show(); }
+            TabHost.ShowEditorTab(editor);
+            Send(new { action = "launched" });
+        }
+
+        void OpenOfficeFile(int id, bool builtin, bool word = false)
+        {
+            string path = CheckedItem(id,false);
+            if (OfficePdf.IsWord(path) != word || (builtin && !path.EndsWith(".xlsx",StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("対応していないファイル形式です。");
+            string exe = builtin ? Path.Combine(Application.StartupPath,"ExcelEditor","ExcelEditor.exe") :
+                (string)Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" +
+                    (word ? "WINWORD.EXE" : "EXCEL.EXE"),"",null);
+            if (String.IsNullOrEmpty(exe) || !File.Exists(exe.Trim('"')))
+                throw new IOException(builtin ? "Excelエディターが見つかりません。" :
+                    (word ? "Microsoft Word" : "Microsoft Excel") + " が見つかりません。");
+            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo {
+                FileName = exe.Trim('"'), UseShellExecute = false,
+                Arguments = (builtin ? "--file " : "") + "\"" + path + "\""
+            })) { }
+            Send(new { action = "launched" });
+        }
+
+        async System.Threading.Tasks.Task<bool> PrepareImage(string source)
+        {
+            var core = web.CoreWebView2;
+            string format = Path.GetExtension(source).Substring(1).ToLowerInvariant();
+            if (format=="jpg" || format=="jfif") format="jpeg";
+            if (format=="ico") format="x-icon";
+            byte[] bytes = await System.Threading.Tasks.Task.Run(()=>File.ReadAllBytes(source));
+            printImageUrl = EditorUrl + Guid.NewGuid().ToString("N");
+            printImageResponse = core.Environment.CreateWebResourceResponse(new MemoryStream(bytes,false),
+                200,"OK","Content-Type: image/"+format+"\r\nCache-Control: no-store");
+            try
+            {
+                await core.ExecuteScriptAsync("(()=>{const img=new Image();img.src=" + json.Serialize(printImageUrl) +
+                    ";document.getElementById('printText').replaceChildren(img);})()");
+                for (int n=0;n<200;n++)
+                {
+                    string state = await core.ExecuteScriptAsync(
+                        "(()=>{const i=document.querySelector('#printText img');return !i||!i.complete?0:!i.naturalWidth?-1:i.naturalWidth>i.naturalHeight?2:1;})()");
+                    if (state=="1" || state=="2") return state=="2";
+                    if (state!="0") break;
+                    await System.Threading.Tasks.Task.Delay(50);
+                }
+                throw new IOException("画像を読み込めませんでした。画像ファイルを確認してください。");
+            }
+            finally { printImageUrl=null; printImageResponse=null; }
+        }
+
+        async System.Threading.Tasks.Task PrintFilePdf(string source,string path,bool image)
+        {
+            var core = web.CoreWebView2;
+            string temp = Path.Combine(Path.GetDirectoryName(path),Guid.NewGuid().ToString("N")+".pdf");
+            bool replace = File.Exists(path);
+            try
+            {
+                var settings = core.Environment.CreatePrintSettings();
+                if (image)
+                {
+                    if (await PrepareImage(source)) settings.Orientation = CoreWebView2PrintOrientation.Landscape;
+                }
+                else
+                {
+                    if (new FileInfo(source).Length > Limit) throw new IOException("8 MB を超えるファイルは変換できません。");
+                    Encoding encoding;
+                    string text = DecodeSource(File.ReadAllBytes(source),out encoding);
+                    string script = "document.getElementById('printText').textContent=" + json.Serialize(text) + ";true";
+                    if (await core.ExecuteScriptAsync(script)!="true") throw new IOException("本文を読み込めませんでした。");
+                }
+                settings.PageWidth = 210 / 25.4;
+                settings.PageHeight = 297 / 25.4;
+                settings.MarginTop = settings.MarginBottom = settings.MarginLeft = settings.MarginRight = 16 / 25.4;
+                if (!await core.PrintToPdfAsync(temp,settings))
+                    throw new IOException("PDFを作成できませんでした。");
+                if (replace) File.Replace(temp,path,null);
+                else File.Move(temp,path);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        async void ExportFilePdf(int id)
+        {
+            try
+            {
+                string source = CheckedItem(id,false);
+                bool text = String.Equals(Path.GetExtension(source),".txt",StringComparison.OrdinalIgnoreCase);
+                bool image = IsLocalImage(new Uri(source));
+                bool word = !text && !image && OfficePdf.IsWord(source);
+                using (var dialog = new SaveFileDialog {
+                    Title = image ? "画像をPDFに保存" : text ? "保存済みのテキストをPDFに保存" : word ? "Word文書全体をPDFに保存" : "保存時のアクティブシートをPDFに保存",
+                    InitialDirectory = Path.GetDirectoryName(source), Filter = "PDF (*.pdf)|*.pdf",
+                    FileName = Path.GetFileNameWithoutExtension(source)+".pdf", DefaultExt="pdf",
+                    OverwritePrompt=true, RestoreDirectory=true })
+                {
+                    if (dialog.ShowDialog(this)!=DialogResult.OK) { Send(new { action="cancel" }); return; }
+                    string path = dialog.FileName;
+                    if (!String.Equals(Path.GetExtension(path),".pdf",StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("拡張子は .pdf を指定してください。");
+                    Send(new { action="exporting" });
+                    if (text || image) await PrintFilePdf(source,path,image);
+                    else await OfficePdf.Export(source,path);
+                    if (!IsDisposed) Send(new { action="exported", path });
+                }
+            }
+            catch (Exception error)
+            {
+                if (IsDisposed) return;
+                MessageBox.Show(this,error.GetBaseException().Message,"PDFに変換できませんでした",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                Send(new { action="cancel" });
+            }
+        }
+
+        void DeleteItem(int id, bool folder, int[] dirty)
+        {
+            string path = CheckedItem(id,folder);
+            string prefix = path + "\\";
+            Func<string,bool> affected = p => p != null && (p.Equals(path,StringComparison.OrdinalIgnoreCase) ||
+                (folder && p.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)));
+            var opened = documents.Where(p => affected(p.Value.Path)).Select(p => p.Key).ToArray();
+            string kind = folder ? "フォルダ" : "ファイル";
+            string warning = opened.Any(dirty.Contains) ? "\n未保存の変更も失われます。" : "";
+            if (MessageBox.Show(this, (folder ? "このフォルダと中のファイル・サブフォルダをすべて削除しますか？" :
+                "このファイルを削除しますか？") + "\n\n" + path + "\n" + warning +
+                "\n共有フォルダなど、ごみ箱を使えない場所では完全に削除されます。",
+                kind + "の削除", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                Send(new { action = "cancel" });
+                return;
+            }
+            CheckedItem(id,folder);
+            if (folder) FileSystem.DeleteDirectory(path, UIOption.OnlyErrorDialogs,
+                RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+            else FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin,
+                UICancelOption.ThrowException);
+            foreach (var item in items.Where(p => affected(p.Value)).ToArray())
+            {
+                items.Remove(item.Key);
+                ids.Remove(item.Value);
+            }
+            foreach (int document in opened) documents.Remove(document);
+            Send(new { action = "deleted", opened });
+        }
+
         void RenameItem(int id, string name)
         {
             if (id == 0) throw new IOException("作業フォルダの名前は変更できません。");
@@ -263,6 +575,11 @@ sealed partial class Browser
             bool folder = Directory.Exists(old);
             if (folder) Directory.Move(old, path);
             else File.Move(old, path);
+            Send(new { action = "renamed", changes = TrackMove(old,path,folder) });
+        }
+
+        Dictionary<string,string> TrackMove(string old, string path, bool folder)
+        {
             // Keep open sessions (including unsaved edits) attached to the moved files.
             string prefix = old + Path.DirectorySeparatorChar;
             Func<string,string> moved = p => p != null && (p.Equals(old,StringComparison.OrdinalIgnoreCase) ||
@@ -283,7 +600,7 @@ sealed partial class Browser
                 pair.Value.Path = updated;
                 changes.Add(pair.Key.ToString(),updated);
             }
-            Send(new { action = "renamed", changes });
+            return changes;
         }
 
         void OpenDocument(string path)
@@ -420,6 +737,29 @@ sealed partial class Browser
                     case "tree": ListFolder(id); break;
                     case "create": CreateFile(id,(string)msg["name"]); break;
                     case "rename": RenameItem(id,(string)msg["name"]); break;
+                    case "delete": DeleteItem(id,(bool)msg["folder"],json.ConvertToType<int[]>(msg["dirty"])); break;
+                    case "mkdir": CreateFolder(id,(string)msg["name"]); break;
+                    case "paste": PasteFiles(id); break;
+                    case "moveFile":
+                        int parent = (int)msg["parent"];
+                        bool moved = TransferFile(CheckedItem(id,false),parent==0 ? root : CheckedItem(parent,true),true);
+                        Send(new { action="moveDone", moved });
+                        break;
+                    case "cut": CutFile(id); break;
+                    case "embedWorkbook": EmbedWorkbook(id); break;
+                    case "copy":
+                        Clipboard.SetFileDropList(new System.Collections.Specialized.StringCollection { CheckedItem(id,false) });
+                        Send(new { action = "copied" });
+                        break;
+                    case "duplicate":
+                        string source = CheckedItem(id,false);
+                        File.Copy(source,ChildPath(Path.GetDirectoryName(source),(string)msg["name"]),false);
+                        Send(new { action = "created" });
+                        break;
+                    case "workbook": OpenOfficeFile(id,(bool)msg["builtin"]); break;
+                    case "word": OpenOfficeFile(id,false,true); break;
+                    case "officePdf": ExportFilePdf(id); break;
+                    case "openBrowserFile": OpenBrowserFile(id); break;
                     case "pickFolder":
                         pickedFolder = PickFolder(Handle, "別のフォルダを開く", "フォルダを開く");
                         if (String.Equals(root,pickedFolder,StringComparison.OrdinalIgnoreCase)) pickedFolder = null;
@@ -436,12 +776,13 @@ sealed partial class Browser
                         Send(new { action = "answer", id, result = answer.ToString() });
                         break;
                     case "closed": documents.Remove(id); break;
-                    case "exit": allowClose = true; Close(); break;
+                    case "cancelExit": ResumeClose = null; break;
+                    case "exit": allowClose = true; Close(); if (ResumeClose != null) ResumeClose(); break;
                 }
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this,ex.Message,"フォルダ編集",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                MessageBox.Show(this,ex.GetBaseException().Message,"フォルダ編集",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 Send(new { action = "cancel" });
             }
         }

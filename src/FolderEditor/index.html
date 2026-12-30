@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ja"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <title>フォルダ編集</title>
 <style>
 *{box-sizing:border-box}
@@ -25,6 +25,8 @@ aside{display:flex;flex-direction:column;overflow:hidden;background:var(--side)}
 #tree{overflow:auto;padding:6px 0 18px;flex:1}
 .row{cursor:pointer;width:100%;gap:7px;height:30px;border-radius:0;text-align:left}
 .row:hover{background:#20293a}.row.current{background:#24394a;color:#fff}
+.row:focus{outline:1px solid #65bad4;outline-offset:-1px}
+#deleteItem{color:#ffabab;justify-content:space-between}
 .truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chevron{width:12px;font-size:17px;color:var(--muted);flex:none}
 .badge{width:19px;text-align:center;font:700 11px Consolas,monospace;color:#9bc3ee;flex:none}
@@ -60,7 +62,7 @@ footer{background:#202a3b;color:#b8c9dc;gap:19px;padding:0 15px;font-size:12px}
 ::-webkit-scrollbar{width:10px;height:6px}::-webkit-scrollbar-thumb{background:#394458;border-radius:6px}
 @media(max-width:930px){.brand span,header button>span{display:none}header{gap:6px}}
 #fileMenu,dialog{background:#202a3a;color:#edf3ff;border:1px solid #41516b;border-radius:8px;padding:5px;box-shadow:0 10px 34px #0007}
-#fileMenu{position:fixed;z-index:100;width:202px}
+#fileMenu{position:fixed;z-index:100;width:282px;max-height:calc(100vh - 8px);overflow:auto}
 #fileMenu button{display:flex;width:100%;padding:9px 12px}
 #fileMenu button:hover{background:#34506a}
 #switch{color:var(--accent);padding:5px}
@@ -70,8 +72,20 @@ dialog label{display:block;font-weight:600;font-size:15px}
 dialog input{display:block;margin:15px 0;width:100%;padding:9px;font:inherit;background:var(--side);color:white;border:1px solid var(--accent);border-radius:4px}
 dialog div{display:flex;justify-content:flex-end;gap:8px}
 #acceptName{background:var(--accent);color:#102b29;padding:7px 18px}
+.row.dragSource{opacity:.5}
+#root.dropTarget,.row.dropTarget{background:#195346;outline:1px solid var(--accent);outline-offset:-1px}
+body.movingFile,body.movingFile *{cursor:grabbing!important}
+#printText{display:none}
+@media print{
+  :root{color-scheme:light}
+  html,body{display:block;height:auto;overflow:visible;background:white;color:black}
+  body>:not(#printText){display:none!important}
+  #printText{display:block;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;font:10.5pt/1.55 "Yu Gothic","Meiryo",monospace}
+  #printText img{display:block;width:100%;height:99vh;object-fit:contain}
+}
 </style></head>
 <body>
+<pre id="printText"></pre>
 <header>
 <div class="brand"><i data-icon="code"></i><span>フォルダ編集</span></div>
 <button id="new" title="新規ファイル  Ctrl+N"><i data-icon="new"></i>新規</button>
@@ -97,8 +111,20 @@ dialog div{display:flex;justify-content:flex-end;gap:8px}
 </div></section></main>
 <footer><span id="message" class="truncate">準備中…</span><span class="spacer"></span><span id="position"></span><span id="encoding"></span><span id="eol"></span><span id="language"></span></footer>
 <div id="fileMenu" hidden>
+<button id="openBrowserFile"></button>
+<button id="excel">Microsoft Excel で開く</button>
+<button id="embedExcel">Excelエディターで開く（タブ組み込み）</button>
+<button id="builtinExcel">Excelエディターで開く（別ウィンドウ）</button>
+<button id="word">Microsoft Word で開く</button>
+<button id="officePdf"></button>
 <button id="createFile"><i data-icon="new"></i>新規ファイルを作成…</button>
+<button id="createFolder"><i data-icon="folder"></i>新規フォルダを作成…</button>
+<button id="cutFile">ファイルを切り取り <span>Ctrl+X</span></button>
+<button id="copyFile">ファイルをコピー</button>
+<button id="pasteFiles">ファイルを貼り付け</button>
+<button id="duplicate">ファイルを複製…</button>
 <button id="renameItem">名前を変更…</button>
+<button id="deleteItem">ファイルを削除… <span>Delete</span></button>
 <button id="chooseFolder"><i data-icon="folder"></i>別のフォルダを開く…</button>
 </div>
 <dialog id="nameDialog"><label for="itemName" id="nameLabel"></label>
